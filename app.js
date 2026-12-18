@@ -62,15 +62,21 @@ const TC=new Map(),INF=new Map();let cloudFail=0;
 const tkey=(t,v)=>'tts:'+v+':'+t;
 const cvoice=()=>S.set.cvoice||'Kore';
 const cloudOn=()=>S.set.cloud!==false&&!!WORKER_URL;
+// 免费额度每天按太平洋时间午夜重置:用完后到次日 UTC 08:05(覆盖夏令/冬令)前不再请求
+const nextReset=()=>{const d=new Date();d.setUTCHours(8,5,0,0);if(d<=Date.now())d.setUTCDate(d.getUTCDate()+1);return +d};
+const quotaOut=()=>(S.set.quotaUntil||0)>Date.now();
+const todayN=()=>S.set.cachedToday&&S.set.cachedToday.d===dkey(Date.now())?S.set.cachedToday.n:0;
 async function loadTts(){try{for(const r of await db.all('kv'))if(r.k.startsWith('tts:')&&r.v instanceof Blob)TC.set(r.k,URL.createObjectURL(r.v))}catch{}}
 function cloudGet(t,v){
   const k=tkey(t,v);if(TC.has(k))return Promise.resolve(TC.get(k));if(INF.has(k))return INF.get(k);
+  if(quotaOut())return Promise.reject(new Error('quota'));
   const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),20000);
   const p=(async()=>{
     const r=await fetch(WORKER_URL.replace(/\/+$/,'')+'/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,voice:v}),signal:ctl.signal});
+    if(r.status===429){const j=await r.json().catch(()=>null);if(j&&j.error==='quota'){S.set.quotaUntil=nextReset();saveSet();throw new Error('quota')}}
     if(!r.ok||!/audio/.test(r.headers.get('content-type')||''))throw new Error('tts '+r.status);
     const b=await r.blob();if(b.size<500)throw new Error('tts empty');
-    await db.setKV(k,b);const u=URL.createObjectURL(b);TC.set(k,u);cloudFail=0;return u;
+    await db.setKV(k,b);const u=URL.createObjectURL(b);TC.set(k,u);cloudFail=0;S.set.cachedToday={d:dkey(Date.now()),n:todayN()+1};saveSet();return u;
   })().catch(e=>{cloudFail=Date.now();throw e}).finally(()=>{clearTimeout(tm);INF.delete(k)});
   INF.set(k,p);return p;
 }
@@ -85,8 +91,9 @@ function speak(t,o={}){
     const v=o.voice||cvoice(),u=TC.get(tkey(t,v));
     if(u)return playUrl(u,t);
     if(navigator.onLine!==false){
-      if(o.wait){toast('合成中…');cloudGet(t,v).then(u=>playUrl(u,t)).catch(()=>{toast('云端语音不可用,改用系统朗读');sysSpeak(t)});return}
-      if(Date.now()-cloudFail>60000)cloudGet(t,v).catch(()=>{});
+      if(o.wait&&!quotaOut()){toast('合成中…');cloudGet(t,v).then(u=>playUrl(u,t)).catch(e=>{toast(e.message==='quota'?'今日免费额度用完,改用系统朗读':'云端语音不可用,改用系统朗读');sysSpeak(t)});return}
+      if(o.wait)toast('今日免费额度用完,改用系统朗读');
+      else if(!quotaOut()&&Date.now()-cloudFail>60000)cloudGet(t,v).catch(()=>{});
     }
   }
   sysSpeak(t);
@@ -108,11 +115,15 @@ function sysSpeak(t){
 const DL={run:false,done:0,total:0,msg:''};
 async function dlAll(upd){
   if(DL.run){DL.run=false;return}
-  const v=cvoice(),todo=[...new Set(S.words.map(w=>w.ko).filter(Boolean))].filter(t=>!TC.has(tkey(t,v)));
+  if(quotaOut()){DL.msg='今日免费额度用完,明天继续';upd();return}
+  const v=cvoice();
+  // 最新保存的词排最前(最先会看到);去重
+  const seen=new Set(),todo=[...S.words].sort((a,b)=>(b.created||0)-(a.created||0)).map(w=>w.ko).filter(t=>t&&!seen.has(t)&&seen.add(t)&&!TC.has(tkey(t,v)));
   DL.run=true;DL.done=0;DL.total=todo.length;DL.msg='';upd();let bad=0;
   for(const t of todo){
     if(!DL.run)break;
-    try{await cloudGet(t,v);bad=0;DL.done++}catch{if(++bad>=2){DL.msg='云端暂时不可用,已停止';break}}
+    try{await cloudGet(t,v);bad=0;DL.done++}
+    catch(e){if(e.message==='quota'){DL.msg='今日免费额度用完,明天继续';break}if(++bad>=2){DL.msg='云端暂时不可用,已停止';break}}
     upd();await new Promise(r=>setTimeout(r,4500));
   }
   if(!DL.msg&&DL.run)DL.msg=DL.total?'全部完成':'都已下载';DL.run=false;upd();
@@ -553,6 +564,12 @@ function docSheet(k){
   if(k==='faq')sheet(`<h2>${d[0]}</h2>${d[1].map(([q,a])=>`<div class="faq"><b>${q}</b><p>${a}</p></div>`).join('')}`);
   else sheet(`<h2>${d[0]}</h2><div class="doc"><p>${esc(d[1]).replace(/\n/g,'<br>')}</p></div>`);
 }
+function dlText(){
+  const n=`今日已缓存 ${todayN()} 个`;
+  if(DL.run)return `下载中 ${DL.done}/${DL.total} · ${n}`;
+  if(DL.msg)return `${DL.msg}(本次 ${DL.done}/${DL.total}) · ${n}`;
+  return quotaOut()?`今日免费额度用完,明天继续 · ${n}`:`把所有单词的发音存到本机,离线也能听 · ${n}`;
+}
 function voiceSheet(){
   const vs=koVoices();const cols=['#f9b6c8','#b9d4ff','#a8e0c0','#f6e27a','#d6b8f5','#ffcf9e'];
   const list=[{name:'',label:'系统默认'},...vs.map(v=>({name:v.name,label:v.name}))];
@@ -561,7 +578,7 @@ function voiceSheet(){
   <div class="row" style="padding:6px 0"><span>云端自然语音</span><button class="sw ${cloudOn()?'on':''}" id="cvsw"></button></div>
   <p class="sub" style="margin:0 0 6px">需联网;没缓存的词会先用系统声音,后台下载后下次起用云端声音。失败或离线时自动用系统声音。</p>
   ${cloudRows}
-  <div class="row" style="padding:10px 0 2px"><span id="dlt" class="sub">${DL.run?`下载中 ${DL.done}/${DL.total}`:DL.msg||'把所有单词的发音存到本机,离线也能听'}</span><button class="try" id="dlb">${DL.run?'停止':'下载全部发音'}</button></div>
+  <div class="row" style="padding:10px 0 2px"><span id="dlt" class="sub">${dlText()}</span><button class="try" id="dlb">${DL.run?'停止':'下载全部发音'}</button></div>
   <h3 class="sec" style="margin-top:14px">备用:系统声音</h3>
   ${list.map((v,i)=>`<button class="vrow ${S.set.voice===v.name?'on':''}" data-v="${esc(v.name)}"><span class="c" style="background:${cols[i%6]}"></span><b>${esc(v.label)}</b><span class="rd"></span></button>`).join('')}
   ${vs.length?'':'<p class="sub center">此设备没有韩语语音,将使用系统默认</p>'}<div style="margin-top:14px">语速 <b id="rv">${S.set.rate.toFixed(1)}x</b></div><input type="range" id="rate" min="0.5" max="1.5" step="0.1" value="${S.set.rate}">`,el=>{
@@ -572,7 +589,7 @@ function voiceSheet(){
       S.set.cvoice=id;S.set.cloud=true;saveSet();el.querySelector('#cvsw').classList.add('on');
       el.querySelectorAll('.vrow[data-cv]').forEach(x=>x.classList.toggle('on',x===r));speak('안녕하세요',{voice:id,wait:true})});
     const upd=()=>{const t=el.querySelector('#dlt'),b=el.querySelector('#dlb');if(!t||!el.isConnected)return;
-      t.textContent=DL.run?`下载中 ${DL.done}/${DL.total}`:(DL.msg?`${DL.msg}(${DL.done}/${DL.total})`:'把所有单词的发音存到本机,离线也能听');b.textContent=DL.run?'停止':'下载全部发音'};
+      t.textContent=dlText();b.textContent=DL.run?'停止':'下载全部发音'};
     el.querySelector('#dlb').onclick=()=>{if(!cloudOn()){toast('请先打开云端自然语音');return}dlAll(upd);setTimeout(upd,0)};
     el.querySelectorAll('.vrow[data-v]').forEach(b=>b.onclick=()=>{S.set.voice=b.dataset.v;S.set.cloud=false;saveSet();el.querySelector('#cvsw').classList.remove('on');sysSpeak('안녕하세요');el.querySelectorAll('.vrow[data-v]').forEach(x=>x.classList.toggle('on',x===b))});
     el.querySelector('#rate').oninput=e=>{S.set.rate=+e.target.value;el.querySelector('#rv').textContent=S.set.rate.toFixed(1)+'x'};
