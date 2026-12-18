@@ -258,3 +258,8 @@ img.ph{border:3px solid #fff;border-radius:14px;box-shadow:0 6px 16px #0005;back
 .selbar button.del:disabled{opacity:.4}
 .cats.albums{padding-top:6px}
 .sheet .acts.stick{position:sticky;bottom:0;background:var(--card);padding-top:12px;margin-top:8px}
+
+.try{flex:none;margin-left:auto;padding:6px 12px;border-radius:14px;background:var(--card2);border:1px solid var(--line);color:var(--acc);font-size:13px}
+.vrow .try+.rd{margin-left:0}
+.vrow[data-cv] b{flex:1}
+.vrow[data-cv] .try{margin-left:0}

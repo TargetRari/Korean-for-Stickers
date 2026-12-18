@@ -21,7 +21,7 @@ const IC={
   chev:P_('<path d="M9 5l7 7-7 7"/>'),plus:P_('<path d="M12 5v14M5 12h14"/>'),
 };
 const NAV=[['home','拍摄','cam'],['chat','对话','chat'],['review','复习','rev'],['me','个人','me']];
-const S={words:[],reviews:[],set:{nick:'学习者',rate:1,voice:'',theme:'auto',remindOn:false,remindTime:'20:00',revRemind:false},route:'home',arg:null,calOff:0};
+const S={words:[],reviews:[],set:{nick:'学习者',rate:1,voice:'',cloud:true,cvoice:'Kore',theme:'auto',remindOn:false,remindTime:'20:00',revRemind:false},route:'home',arg:null,calOff:0};
 const urls=new Map();
 const wurl=w=>{if(!urls.has(w.id))urls.set(w.id,URL.createObjectURL(w.img));return urls.get(w.id)};
 const dkey=t=>{const d=new Date(t);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
@@ -33,7 +33,7 @@ function applyTheme(){document.documentElement.dataset.theme=S.set.theme}
 async function load(){
   S.words=await db.all('words');S.reviews=await db.all('reviews');
   for(const w of S.words){if(!w.cat||w.cat==='其他'){const c=catOf(w.ko,w.zh);if(c!==w.cat){w.cat=c;db.put('words',w)}}}
-  const s=await db.getKV('settings',null);if(s)Object.assign(S.set,s);applyTheme();
+  const s=await db.getKV('settings',null);if(s)Object.assign(S.set,s);applyTheme();loadTts();
 }
 const saveSet=()=>db.setKV('settings',S.set);
 
@@ -48,8 +48,51 @@ if(window.speechSynthesis){refreshVoices();speechSynthesis.addEventListener&&spe
 function ttsHelp(why){
   sheet(`<h2>没有韩语语音</h2><div class="doc"><p>${why||'这台手机没有可用的韩语朗读语音。'}</p><p>请打开手机「设置」→「系统/无障碍」→「文字转语音输出」(不同品牌名称略有不同),安装或启用「Google 文字转语音」的韩语(한국어)语音数据,然后回来再点一次喇叭。</p></div>`);
 }
+// ---------- 云端语音(Gemini,经 Worker /tts) ----------
+// 播放策略:1) 本地缓存里有 → 同步用已解锁的 Audio 播放(不会被手机拦);
+// 2) 没缓存 → 立刻用系统朗读(不会沉默),同时后台去云端取并缓存,下次就是云端声音;
+// 3) 云端失败/离线/没配置 key → 一直用系统朗读。试听按钮会等云端结果再播。
+const CV=[['Kore','女声·沉稳'],['Sulafat','女声·温暖'],['Aoede','女声·轻快'],['Puck','男声·活泼'],['Charon','男声·低沉'],['Achird','男声·友好']];
+const AU=new Audio();AU.preload='auto';
+const SIL='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+let auOK=false;
+function unlockAudio(){if(auOK)return;auOK=true;AU.src=SIL;const p=AU.play();if(p&&p.catch)p.catch(()=>{auOK=false})}
+['pointerdown','touchend','click'].forEach(e=>document.addEventListener(e,unlockAudio,{capture:true,passive:true}));
+const TC=new Map(),INF=new Map();let cloudFail=0;
+const tkey=(t,v)=>'tts:'+v+':'+t;
+const cvoice=()=>S.set.cvoice||'Kore';
+const cloudOn=()=>S.set.cloud!==false&&!!WORKER_URL;
+async function loadTts(){try{for(const r of await db.all('kv'))if(r.k.startsWith('tts:')&&r.v instanceof Blob)TC.set(r.k,URL.createObjectURL(r.v))}catch{}}
+function cloudGet(t,v){
+  const k=tkey(t,v);if(TC.has(k))return Promise.resolve(TC.get(k));if(INF.has(k))return INF.get(k);
+  const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),20000);
+  const p=(async()=>{
+    const r=await fetch(WORKER_URL.replace(/\/+$/,'')+'/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,voice:v}),signal:ctl.signal});
+    if(!r.ok||!/audio/.test(r.headers.get('content-type')||''))throw new Error('tts '+r.status);
+    const b=await r.blob();if(b.size<500)throw new Error('tts empty');
+    await db.setKV(k,b);const u=URL.createObjectURL(b);TC.set(k,u);cloudFail=0;return u;
+  })().catch(e=>{cloudFail=Date.now();throw e}).finally(()=>{clearTimeout(tm);INF.delete(k)});
+  INF.set(k,p);return p;
+}
+function playUrl(u,t){
+  try{window.speechSynthesis&&speechSynthesis.cancel()}catch{}
+  AU.src=u;AU.playbackRate=S.set.rate||1;
+  const p=AU.play();if(p&&p.catch)p.catch(()=>sysSpeak(t));return true;
+}
 // 必须在点击处理函数里同步调用(中间不能有 await),否则手机浏览器会拒绝播放
-function speak(t){
+function speak(t,o={}){
+  if(cloudOn()){
+    const v=o.voice||cvoice(),u=TC.get(tkey(t,v));
+    if(u)return playUrl(u,t);
+    if(navigator.onLine!==false){
+      if(o.wait){toast('合成中…');cloudGet(t,v).then(u=>playUrl(u,t)).catch(()=>{toast('云端语音不可用,改用系统朗读');sysSpeak(t)});return}
+      if(Date.now()-cloudFail>60000)cloudGet(t,v).catch(()=>{});
+    }
+  }
+  sysSpeak(t);
+}
+function sysSpeak(t){
+  try{AU.pause()}catch{}
   const ss=window.speechSynthesis;
   if(!ss||!window.SpeechSynthesisUtterance)return ttsHelp('此浏览器不支持朗读。');
   const u=new SpeechSynthesisUtterance(t);u.lang='ko-KR';u.rate=S.set.rate||1;
@@ -60,6 +103,19 @@ function speak(t){
   const go=()=>{ss.speak(u);if(ss.paused)ss.resume()};
   if(ss.speaking||ss.pending){ss.cancel();setTimeout(go,120)}else go();
   setTimeout(()=>{if(!started&&!failed&&!ss.speaking){failed=true;ttsHelp(kv.length?'朗读没有响应。':'')}},2500);
+}
+// 下载全部发音:限速(Worker 每分钟 20 次,这里约每 4.5 秒一个),连续失败 2 次就停
+const DL={run:false,done:0,total:0,msg:''};
+async function dlAll(upd){
+  if(DL.run){DL.run=false;return}
+  const v=cvoice(),todo=[...new Set(S.words.map(w=>w.ko).filter(Boolean))].filter(t=>!TC.has(tkey(t,v)));
+  DL.run=true;DL.done=0;DL.total=todo.length;DL.msg='';upd();let bad=0;
+  for(const t of todo){
+    if(!DL.run)break;
+    try{await cloudGet(t,v);bad=0;DL.done++}catch{if(++bad>=2){DL.msg='云端暂时不可用,已停止';break}}
+    upd();await new Promise(r=>setTimeout(r,4500));
+  }
+  if(!DL.msg&&DL.run)DL.msg=DL.total?'全部完成':'都已下载';DL.run=false;upd();
 }
 
 // ---------- 路由 ----------
@@ -470,7 +526,7 @@ function meView(){
   <h3 class="sec">学习设置</h3><div class="list">
   <button class="row" data-act="time"><span>学习提醒</span><span class="v">${S.set.remindOn?S.set.remindTime:'未开启'} ${IC.chev.replace('class="i"','class="i" style="width:16px;height:16px"')}</span></button>
   ${rowSw('rev','复习提醒',S.set.revRemind)}
-  <button class="row" data-act="voices"><span>发音声音</span><span class="v">${esc(S.set.voice||'系统默认')} · ${S.set.rate.toFixed(1)}x ${IC.chev.replace('class="i"','class="i" style="width:16px;height:16px"')}</span></button>
+  <button class="row" data-act="voices"><span>发音声音</span><span class="v">${cloudOn()?'云端·'+esc((CV.find(c=>c[0]===cvoice())||CV[0])[1]):esc(S.set.voice||'系统默认')} · ${S.set.rate.toFixed(1)}x ${IC.chev.replace('class="i"','class="i" style="width:16px;height:16px"')}</span></button>
   <div class="row" style="opacity:.5"><span>桌面小组件</span><span class="v">后续</span></div></div>
   <h3 class="sec">应用与账户</h3><div class="list">
   <button class="row" data-act="theme"><span>外观</span><span class="v">${{auto:'跟随系统',light:'浅色',dark:'深色'}[S.set.theme]}</span></button>
@@ -498,11 +554,27 @@ function docSheet(k){
   else sheet(`<h2>${d[0]}</h2><div class="doc"><p>${esc(d[1]).replace(/\n/g,'<br>')}</p></div>`);
 }
 function voiceSheet(){
-  const vs=koVoices();const cols=['#f9b6c8','#b9d4ff','#a8e0c0','#f6e27a','#d6b8f5'];
+  const vs=koVoices();const cols=['#f9b6c8','#b9d4ff','#a8e0c0','#f6e27a','#d6b8f5','#ffcf9e'];
   const list=[{name:'',label:'系统默认'},...vs.map(v=>({name:v.name,label:v.name}))];
-  sheet(`<h2>发音声音</h2>${list.map((v,i)=>`<button class="vrow ${S.set.voice===v.name?'on':''}" data-v="${esc(v.name)}"><span class="c" style="background:${cols[i%5]}"></span><b>${esc(v.label)}</b><span class="rd"></span></button>`).join('')}
+  const cloudRows=CV.map(([id,lab],i)=>`<div class="vrow ${cvoice()===id?'on':''}" data-cv="${id}"><span class="c" style="background:${cols[i]}"></span><b>${lab}</b><button class="try" data-try="${id}">试听</button><span class="rd"></span></div>`).join('');
+  sheet(`<h2>发音声音</h2>
+  <div class="row" style="padding:6px 0"><span>云端自然语音</span><button class="sw ${cloudOn()?'on':''}" id="cvsw"></button></div>
+  <p class="sub" style="margin:0 0 6px">需联网;没缓存的词会先用系统声音,后台下载后下次起用云端声音。失败或离线时自动用系统声音。</p>
+  ${cloudRows}
+  <div class="row" style="padding:10px 0 2px"><span id="dlt" class="sub">${DL.run?`下载中 ${DL.done}/${DL.total}`:DL.msg||'把所有单词的发音存到本机,离线也能听'}</span><button class="try" id="dlb">${DL.run?'停止':'下载全部发音'}</button></div>
+  <h3 class="sec" style="margin-top:14px">备用:系统声音</h3>
+  ${list.map((v,i)=>`<button class="vrow ${S.set.voice===v.name?'on':''}" data-v="${esc(v.name)}"><span class="c" style="background:${cols[i%6]}"></span><b>${esc(v.label)}</b><span class="rd"></span></button>`).join('')}
   ${vs.length?'':'<p class="sub center">此设备没有韩语语音,将使用系统默认</p>'}<div style="margin-top:14px">语速 <b id="rv">${S.set.rate.toFixed(1)}x</b></div><input type="range" id="rate" min="0.5" max="1.5" step="0.1" value="${S.set.rate}">`,el=>{
-    el.querySelectorAll('.vrow').forEach(b=>b.onclick=()=>{S.set.voice=b.dataset.v;saveSet();speak('안녕하세요');el.querySelectorAll('.vrow').forEach(x=>x.classList.toggle('on',x===b))});
+    el.querySelector('#cvsw').onclick=e=>{S.set.cloud=!cloudOn();saveSet();e.currentTarget.classList.toggle('on',S.set.cloud)};
+    el.querySelectorAll('.vrow[data-cv]').forEach(r=>r.onclick=e=>{
+      const id=r.dataset.cv;
+      if(e.target.closest('.try')){speak('안녕하세요',{voice:id,wait:true});return}
+      S.set.cvoice=id;S.set.cloud=true;saveSet();el.querySelector('#cvsw').classList.add('on');
+      el.querySelectorAll('.vrow[data-cv]').forEach(x=>x.classList.toggle('on',x===r));speak('안녕하세요',{voice:id,wait:true})});
+    const upd=()=>{const t=el.querySelector('#dlt'),b=el.querySelector('#dlb');if(!t||!el.isConnected)return;
+      t.textContent=DL.run?`下载中 ${DL.done}/${DL.total}`:(DL.msg?`${DL.msg}(${DL.done}/${DL.total})`:'把所有单词的发音存到本机,离线也能听');b.textContent=DL.run?'停止':'下载全部发音'};
+    el.querySelector('#dlb').onclick=()=>{if(!cloudOn()){toast('请先打开云端自然语音');return}dlAll(upd);setTimeout(upd,0)};
+    el.querySelectorAll('.vrow[data-v]').forEach(b=>b.onclick=()=>{S.set.voice=b.dataset.v;S.set.cloud=false;saveSet();el.querySelector('#cvsw').classList.remove('on');sysSpeak('안녕하세요');el.querySelectorAll('.vrow[data-v]').forEach(x=>x.classList.toggle('on',x===b))});
     el.querySelector('#rate').oninput=e=>{S.set.rate=+e.target.value;el.querySelector('#rv').textContent=S.set.rate.toFixed(1)+'x'};
     el.querySelector('#rate').onchange=()=>{saveSet();speak('안녕하세요')};
   });
