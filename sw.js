@@ -1,4 +1,4 @@
-const V='kfs-v5',SHELL=['./','index.html','style.css','app.js','db.js','ko.js','sticker.js','config.js','manifest.webmanifest','icon-192.png','icon-512.png','cat-shark.png'];
+const V='kfs-v6',SHELL=['./','index.html','style.css','app.js','db.js','ko.js','sticker.js','config.js','manifest.webmanifest','icon-192.png','icon-512.png','cat-shark.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(self.clients.claim())});
 self.addEventListener('fetch',e=>{

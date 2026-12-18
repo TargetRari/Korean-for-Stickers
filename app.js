@@ -131,8 +131,22 @@ function cutView(){
 function cutMount(){
   if(P&&P.step==='A'){const slot=document.getElementById('slot');if(!slot)return;
     const src=P.whole?P.photo:P.cut;const c=document.createElement('canvas');c.width=src.width;c.height=src.height;c.getContext('2d').drawImage(src,0,0);
-    c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 14px #fffa);'+(P.whole?'border-radius:18px':'');slot.appendChild(c)}
+    c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 14px #fffa);'+(P.whole?'border-radius:18px':'');slot.appendChild(c);slot.appendChild(outlineCanvas(src,P.whole))}
   if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked&&!WORKER_URL){P.cur.asked=true;setTimeout(()=>openName(),350)}
+}
+// 轮廓线:从透明度求边缘,用锥形遮罩从一端“画”一圈(见 style.css .outl)
+function outlineCanvas(src,whole){
+  const s=Math.min(1,600/Math.max(src.width,src.height)),w=Math.max(2,Math.round(src.width*s)),h=Math.max(2,Math.round(src.height*s));
+  const c=document.createElement('canvas');c.width=w;c.height=h;c.className='outl';const x=c.getContext('2d');
+  if(whole){x.strokeStyle='#fff';x.lineWidth=4;x.beginPath();x.roundRect?x.roundRect(2,2,w-4,h-4,18):x.rect(2,2,w-4,h-4);x.stroke();return c}
+  const t=document.createElement('canvas');t.width=w;t.height=h;const tx=t.getContext('2d');tx.drawImage(src,0,0,w,h);
+  const d=tx.getImageData(0,0,w,h).data,o=x.createImageData(w,h),R=2;
+  const al=(i,j)=>(i<0||j<0||i>=w||j>=h)?0:d[(j*w+i)*4+3];
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+    if(al(i,j)<128)continue;
+    if(al(i-R,j)<128||al(i+R,j)<128||al(i,j-R)<128||al(i,j+R)<128){const k=(j*w+i)*4;o.data[k]=o.data[k+1]=o.data[k+2]=255;o.data[k+3]=255}
+  }
+  x.putImageData(o,0,0);return c;
 }
 async function recognize(canvas){
   const c=document.createElement('canvas');const s=Math.min(1,512/Math.max(canvas.width,canvas.height));c.width=Math.max(1,Math.round(canvas.width*s));c.height=Math.max(1,Math.round(canvas.height*s));
@@ -258,8 +272,13 @@ function badge(){return `<div class="badge">STREAK</div>`}
 function reviewMount(){if(S.reviews.length&&!S.noConf){confetti();S.noConf=1}}
 function confetti(){
   const c=document.getElementById('cf');if(!c)return;const r=c.getBoundingClientRect();c.width=r.width;c.height=r.height;const x=c.getContext('2d');
-  const cols=['#f9b6c8','#f6e27a','#a8e0c0','#b9d4ff','#fdb07a','#c6b6ee'];const ps=Array.from({length:80},()=>({x:Math.random()*c.width,y:-Math.random()*c.height*.9,vx:Math.random()*2-1,vy:1.6+Math.random()*1.6,r:Math.random()*6,c:cols[Math.random()*6|0],w:4+Math.random()*6}));
-  let f=0;(function t(){x.clearRect(0,0,c.width,c.height);ps.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.r+=.1;x.save();x.translate(p.x,p.y);x.rotate(p.r);x.fillStyle=p.c;x.beginPath();x.ellipse(0,0,p.w,3.5,0,0,7);x.fill();x.restore()});if(++f<360&&document.getElementById('cf'))requestAnimationFrame(t);else x.clearRect(0,0,c.width,c.height)})();
+  const cols=['#f9b6c8','#f6e27a','#a8e0c0','#b9d4ff','#fdb07a','#c6b6ee'];
+  // 按时间运动(不依赖帧率):约 6 秒,彩色椭圆片从上往下落
+  const ps=Array.from({length:90},()=>({x:Math.random()*c.width,y:-Math.random()*c.height*.5,vx:(Math.random()*2-1)*30,vy:190+Math.random()*190,r:Math.random()*6,vr:3+Math.random()*4,c:cols[Math.random()*6|0],w:4+Math.random()*6}));
+  const t0=performance.now();let last=t0;
+  (function t(now){const dt=Math.min(.25,(now-last)/1000);last=now;x.clearRect(0,0,c.width,c.height);
+    ps.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.r+=p.vr*dt;x.save();x.translate(p.x,p.y);x.rotate(p.r);x.fillStyle=p.c;x.beginPath();x.ellipse(0,0,p.w,3.5,0,0,7);x.fill();x.restore()});
+    if(now-t0<6000&&document.getElementById('cf'))requestAnimationFrame(t);else x.clearRect(0,0,c.width,c.height)})(t0);
 }
 function startSheet(mode){
   if(!S.words.length)return toast('先去拍几个单词吧');
@@ -348,7 +367,7 @@ const DOCS={
   faq:['常见问题',[['识别错了怎么办?','在贴纸确认页点“和你知道的物品名称不一样”,或在日页面点贴纸后改名。'],['数据存在哪里?','只存在这台设备的浏览器里(IndexedDB),不会上传。清理浏览器数据会丢失单词,请留意。'],['抠图很慢?','首次使用会下载 AI 模型,之后会缓存。离线或下载失败时会自动改用简易抠图。'],['没有声音?','朗读使用系统的韩语语音。请在系统里安装韩语语音包。']]],
   contact:['联系与支持','这是自用应用,没有客服渠道。'],idea:['功能建议','把想法记在 SPEC.md 的“阶段”部分即可。'],
   about:['关于','HUHU Stickers v0.1(第一阶段:纯本地)。\n拍下身边的物品,抠成贴纸,学会它的韩语名字。'],
-  privacy:['隐私政策','所有照片、单词和设置都只保存在你的设备上。AI 抠图模型从公共 CDN 下载,不会上传你的照片。'],terms:['使用条款','仅供个人学习使用,不提供任何担保。']};
+  privacy:['隐私政策','所有照片、单词和设置都只保存在你的设备上。AI 抠图模型从公共 CDN 下载,抠图在本机完成。自动识别单词时,会把抠好的贴纸缩小后发送到识别服务(经 Cloudflare 转给 Anthropic 的模型),仅用于识别,应用不保存。'],terms:['使用条款','仅供个人学习使用,不提供任何担保。']};
 function docSheet(k){
   const d=DOCS[k];
   if(k==='faq')sheet(`<h2>${d[0]}</h2>${d[1].map(([q,a])=>`<div class="faq"><b>${q}</b><p>${a}</p></div>`).join('')}`);

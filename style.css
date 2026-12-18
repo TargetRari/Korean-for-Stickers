@@ -197,3 +197,8 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .spin.sm{width:16px;height:16px;border-width:2px;display:inline-block;margin-right:8px;vertical-align:-3px}
 .lab .exm{background:#fff;color:#333;border-radius:12px;padding:6px 10px;font-size:12px;text-align:center;margin-top:4px;max-width:260px}
 button[disabled]{opacity:.5;pointer-events:none}
+
+@property --a{syntax:'<angle>';inherits:false;initial-value:0deg}
+.stage canvas.outl{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:contain;pointer-events:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 10px #fff);
+ -webkit-mask-image:conic-gradient(from 0deg at 50% 50%,#000 var(--a),transparent calc(var(--a) + .5deg));mask-image:conic-gradient(from 0deg at 50% 50%,#000 var(--a),transparent calc(var(--a) + .5deg));animation:draw 2.4s ease-in-out forwards}
+@keyframes draw{from{--a:0deg}to{--a:361deg}}
