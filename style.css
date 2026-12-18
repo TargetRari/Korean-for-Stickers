@@ -194,3 +194,6 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .hd .tip{right:0;top:52px}
 .shutter::before{background:repeating-conic-gradient(var(--mut) 0 1.2deg,transparent 1.2deg 5deg);opacity:.32}
 .desk{top:auto;bottom:calc(env(safe-area-inset-bottom) + 218px);white-space:nowrap;background:#3a3a3acc;border-radius:14px;height:40px;font-size:12px}
+.spin.sm{width:16px;height:16px;border-width:2px;display:inline-block;margin-right:8px;vertical-align:-3px}
+.lab .exm{background:#fff;color:#333;border-radius:12px;padding:6px 10px;font-size:12px;text-align:center;margin-top:4px;max-width:260px}
+button[disabled]{opacity:.5;pointer-events:none}

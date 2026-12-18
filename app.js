@@ -1,5 +1,6 @@
 import * as db from './db.js';
 import {romanize,DICT,suggest,hasHangul} from './ko.js';
+import {WORKER_URL} from './config.js';
 import {loadImg,fit,cutout,split,makeSticker,toBlob} from './sticker.js';
 
 const $app=document.getElementById('app'),$view=document.getElementById('view'),$nav=document.getElementById('nav'),$toast=document.getElementById('toast');
@@ -123,19 +124,44 @@ function cutView(){
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 60px)"><button class="cbtn big" data-act="retake">${IC.undo}</button><button class="cbtn acc" data-act="toB">${IC.ok.replace('width:24px','')}</button><button class="cbtn big" data-act="whole">${IC.crop}</button></div></div>`;
   const w=P.cur;
   return `<div class="stage"><div class="glow"></div><img class="stk" src="${w.url}">
-    <div class="lab" style="top:62%"><div class="ko">${esc(w.ko)||'?'}<span style="width:20px;height:20px;display:inline-block">${IC.spk}</span></div>${w.zh?`<div class="zh">${esc(w.zh)}</div>`:''}</div>
-    <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 130px)"><button class="cbtn big" data-act="backA">${IC.undo}</button><button class="cbtn acc" data-act="saveW">${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button></div>
+    <div class="lab" style="top:62%">${w.rec==='loading'?'<div class="ko rec"><span class="spin sm"></span>识别中…</div>':''}<div class="ko" ${w.rec==='loading'?'hidden':''}>${esc(w.ko)||'?'}<span style="width:20px;height:20px;display:inline-block">${IC.spk}</span></div>${w.zh&&w.rec!=='loading'?`<div class="zh">${esc(w.zh)}</div>`:''}${w.exk&&w.rec!=='loading'?`<div class="exm">${esc(w.exk)}<br>${esc(w.exz||'')}</div>`:''}</div>
+    <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 130px)"><button class="cbtn big" data-act="backA">${IC.undo}</button><button class="cbtn acc" data-act="saveW" ${w.rec==='loading'?'disabled':''}>${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button></div>
     <button class="rename" data-act="rename">${IC.pen.replace('class="i"','class="i" style="width:16px;height:16px"')}和你知道的物品名称不一样?点击调整</button>${P.parts.length>1?`<div class="prog" style="position:absolute;top:calc(env(safe-area-inset-top) + 16px);left:50%;transform:translateX(-50%)">${P.idx+1} / ${P.parts.length}</div>`:''}</div>`;
 }
 function cutMount(){
   if(P&&P.step==='A'){const slot=document.getElementById('slot');if(!slot)return;
     const src=P.whole?P.photo:P.cut;const c=document.createElement('canvas');c.width=src.width;c.height=src.height;c.getContext('2d').drawImage(src,0,0);
     c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 14px #fffa);'+(P.whole?'border-radius:18px':'');slot.appendChild(c)}
-  if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked){P.cur.asked=true;setTimeout(()=>openName(),350)}
+  if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked&&!WORKER_URL){P.cur.asked=true;setTimeout(()=>openName(),350)}
+}
+async function recognize(canvas){
+  const c=document.createElement('canvas');const s=Math.min(1,512/Math.max(canvas.width,canvas.height));c.width=Math.max(1,Math.round(canvas.width*s));c.height=Math.max(1,Math.round(canvas.height*s));
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(canvas,0,0,c.width,c.height);
+  const b64=c.toDataURL('image/jpeg',.8).split(',')[1];
+  const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),20000);
+  try{
+    const r=await fetch(WORKER_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:b64}),signal:ctl.signal});
+    if(r.status===429)throw new Error('忙不过来了,请稍后再试');
+    if(r.status===422)throw new Error('没认出来这是什么');
+    if(!r.ok)throw new Error('识别服务暂时不可用');
+    const j=await r.json();if(!j.ko)throw new Error('没认出来这是什么');return j;
+  }catch(e){
+    if(!navigator.onLine||e.name==='TypeError')throw new Error('网络不可用,请手动命名');
+    if(e.name==='AbortError')throw new Error('识别超时,请手动命名');
+    throw e;
+  }finally{clearTimeout(to)}
+}
+async function autoName(cur,src){
+  if(!WORKER_URL)return;cur.rec='loading';if(P&&P.cur===cur)render();
+  try{
+    const j=await recognize(src);
+    if(!cur.ko){cur.ko=j.ko;cur.zh=j.zh||''}cur.rom=j.romanization||'';cur.exk=j.example_ko||'';cur.exz=j.example_zh||'';cur.rec='done';
+  }catch(e){cur.rec='fail';if(P&&P.cur===cur)toast((e.message||'识别失败')+'');}
+  if(P&&P.cur===cur&&S.route==='cut'){render();if(cur.rec==='fail'&&!cur.asked){cur.asked=true;setTimeout(()=>openName(),350)}}
 }
 async function enterB(){
   const src=P.whole?P.photo:P.parts[P.idx];const st=await makeSticker(src,{whole:P.whole});
-  const prev=P.cur;P.cur={blob:st.blob,color:st.color,url:URL.createObjectURL(st.blob),ko:'',zh:''};P.step='B';render();
+  const prev=P.cur;P.cur={blob:st.blob,color:st.color,url:URL.createObjectURL(st.blob),ko:'',zh:''};P.step='B';render();autoName(P.cur,st.canvas||src);
 }
 function openName(){
   const w=P.cur;
@@ -157,7 +183,7 @@ function openName(){
 async function saveWord(){
   const w=P.cur;if(!w.ko)return openName();
   const d=DICT.find(d=>d[1]===w.ko||d[0]===w.zh);
-  const rec={ko:w.ko,zh:w.zh,rom:romanize(w.ko),img:w.blob,color:w.color,created:Date.now(),cat:d?d[2]:'其他',mastered:false};
+  const rec={ko:w.ko,zh:w.zh,rom:w.rom||romanize(w.ko),exk:w.exk||'',exz:w.exz||'',img:w.blob,color:w.color,created:Date.now(),cat:d?d[2]:'其他',mastered:false};
   rec.id=await db.put('words',rec);S.words.push(rec);toast('已保存 '+w.ko);
   if(P.idx<P.parts.length-1&&!P.whole){P.idx++;await enterB()}else{P=null;go('day',dkey(Date.now()))}
 }
@@ -202,7 +228,7 @@ function chatView(){
   <button class="pill sm" style="background:var(--card);color:var(--fg)" data-act="soon" data-v="场景练习属于第二阶段">场景练习</button></div>
   <h3 class="sec">聊聊:</h3>${cats?`<div class="cats">${cats}</div>`:'<div class="empty">拍几个单词后,这里会出现分类卡片</div>'}`;
 }
-function mascot(){return `<svg width="130" height="110" viewBox="0 0 130 110"><ellipse cx="65" cy="62" rx="48" ry="40" fill="#ff9f3a"/><ellipse cx="65" cy="62" rx="48" ry="40" fill="none" stroke="#fff" stroke-width="5"/><circle cx="48" cy="55" r="8" fill="#fff"/><circle cx="82" cy="55" r="8" fill="#fff"/><circle cx="50" cy="57" r="4" fill="#161616"/><circle cx="84" cy="57" r="4" fill="#161616"/><path d="M54 74q11 10 22 0" stroke="#161616" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M40 28l-6-14 14 8M90 28l6-14-14 8" fill="#ff9f3a" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>`}
+function mascot(){return `<img src="cat-shark.png" alt="戴鲨鱼帽的橘白猫" width="118" height="121" style="display:block">`}
 
 // ---------- 复习 ----------
 function streak(){
@@ -321,7 +347,7 @@ async function cacheSize(){
 const DOCS={
   faq:['常见问题',[['识别错了怎么办?','在贴纸确认页点“和你知道的物品名称不一样”,或在日页面点贴纸后改名。'],['数据存在哪里?','只存在这台设备的浏览器里(IndexedDB),不会上传。清理浏览器数据会丢失单词,请留意。'],['抠图很慢?','首次使用会下载 AI 模型,之后会缓存。离线或下载失败时会自动改用简易抠图。'],['没有声音?','朗读使用系统的韩语语音。请在系统里安装韩语语音包。']]],
   contact:['联系与支持','这是自用应用,没有客服渠道。'],idea:['功能建议','把想法记在 SPEC.md 的“阶段”部分即可。'],
-  about:['关于','韩语贴纸 v0.1(第一阶段:纯本地)。\n拍下身边的物品,抠成贴纸,学会它的韩语名字。'],
+  about:['关于','HUHU 한국어 v0.1(第一阶段:纯本地)。\n拍下身边的物品,抠成贴纸,学会它的韩语名字。'],
   privacy:['隐私政策','所有照片、单词和设置都只保存在你的设备上。AI 抠图模型从公共 CDN 下载,不会上传你的照片。'],terms:['使用条款','仅供个人学习使用,不提供任何担保。']};
 function docSheet(k){
   const d=DOCS[k];
