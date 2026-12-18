@@ -409,7 +409,7 @@ function deckMount(){
   el.onpointerdown=e=>{if(e.target.closest('[data-act]'))return;down=true;moved=false;sx=e.clientX;sy=e.clientY;el.classList.add('drag');el.setPointerCapture(e.pointerId)};
   el.onpointermove=e=>{if(!down)return;dx=e.clientX-sx;const dy=e.clientY-sy;if(Math.abs(dx)+Math.abs(dy)>6)moved=true;el.style.transform=`translate(${dx}px,${dy*.4}px) rotate(${dx/18}deg)`};
   el.onpointerup=e=>{if(!down)return;down=false;el.classList.remove('drag');
-    if(!moved){el.classList.toggle('flip');return}
+    if(!moved){if(el.classList.toggle('flip')){const w=D.cards[D.i];if(w&&w.ko)speak(w.ko)}return} // 翻到背面时同步朗读一次(必须在任何 await 之前,Android 才算用户手势)
     if(Math.abs(dx)>90)swipe(dx>0);else el.style.transform=''};
 }
 function swipe(ok){

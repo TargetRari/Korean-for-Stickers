@@ -1,4 +1,4 @@
-const V='kfs-v11',SHELL=['./','index.html','style.css','app.js','db.js','ko.js','sticker.js','config.js','manifest.webmanifest','icon-192.png','icon-512.png','cat-shark.png'];
+const V='kfs-v12',SHELL=['./','index.html','style.css','app.js','db.js','ko.js','sticker.js','config.js','manifest.webmanifest','icon-192.png','icon-512.png','cat-shark.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==V).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))}); // 清掉旧版本和旧的 -cdn 缓存
 self.addEventListener('fetch',e=>{
