@@ -26,8 +26,51 @@ export async function cutout(photo,onProgress,fresh){
     const img=await loadImg(out);const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;
     c.getContext('2d').drawImage(img,0,0);
     if(opaqueRatio(c)>0.97){reason='empty';throw new Error('nothing removed')}
-    return {canvas:c,method:'ai',reason:''};
+    const rf=refineAlpha(c);
+    return {canvas:rf.canvas,method:'ai',reason:'',stats:rf.stats};
   }catch(e){console.warn('AI 抠图失败,改用简易抠图',reason,e);return {canvas:simpleCut(photo),method:'simple',reason:reason||'model',err:String(e&&e.message||e)}}
+}
+
+// ---- 抠图结果的透明度后处理 ----
+// a) 对比度曲线:smoothstep(0.35,0.65),让半透明的灰雾变成 0 或 1
+// b) 去掉面积很小的连通块(边缘杂点)
+// c) 被物体包住的“洞”(如耳机内圈):若洞内平均透明度 <0.6,整块变全透明
+// 返回 {canvas, stats:{before,after}},stats 为 {opaque,semi,clear} 像素数
+export function alphaStats(c){
+  const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let o=0,s=0,t=0;
+  for(let i=3;i<d.length;i+=4){const a=d[i];if(a>=230)o++;else if(a<=25)t++;else s++}
+  return {opaque:o,semi:s,clear:t};
+}
+export function refineAlpha(src,{lo=0.35,hi=0.65,holeMax=0.6,minBlob=0.01}={}){
+  const W=src.width,H=src.height,N=W*H;
+  const out=document.createElement('canvas');out.width=W;out.height=H;const x=out.getContext('2d');x.drawImage(src,0,0);
+  const im=x.getImageData(0,0,W,H),d=im.data;
+  const before=alphaStats(src);
+  const raw=new Float32Array(N),a=new Float32Array(N);
+  for(let i=0;i<N;i++){const v=d[i*4+3]/255;raw[i]=v;const t=Math.min(1,Math.max(0,(v-lo)/(hi-lo)));a[i]=t*t*(3-2*t)}
+  // 连通域标注(4 邻域),on(i) 决定哪些像素参与
+  const label=(on)=>{const L=new Int32Array(N),sizes=[0];let n=0;const st=[];
+    for(let i=0;i<N;i++){if(L[i]||!on(i))continue;n++;L[i]=n;st.push(i);let c=0;
+      while(st.length){const p=st.pop();c++;const px=p%W;
+        if(px>0&&!L[p-1]&&on(p-1)){L[p-1]=n;st.push(p-1)}
+        if(px<W-1&&!L[p+1]&&on(p+1)){L[p+1]=n;st.push(p+1)}
+        if(p>=W&&!L[p-W]&&on(p-W)){L[p-W]=n;st.push(p-W)}
+        if(p<N-W&&!L[p+W]&&on(p+W)){L[p+W]=n;st.push(p+W)}}
+      sizes.push(c)}
+    return {L,sizes,n}};
+  // c) 洞:原始透明度 <0.85 的像素成块,不碰图像边缘的块是“被包住的”
+  {const {L,sizes,n}=label(i=>raw[i]<0.85);const sum=new Float64Array(n+1),edge=new Uint8Array(n+1);
+    for(let i=0;i<N;i++){const l=L[i];if(!l)continue;sum[l]+=raw[i];const px=i%W,py=(i/W)|0;if(px===0||py===0||px===W-1||py===H-1)edge[l]=1}
+    for(let i=0;i<N;i++){const l=L[i];if(l&&!edge[l]&&sum[l]/sizes[l]<holeMax)a[i]=0}}
+  // b) 小块:按处理后透明度>0.5 成块,面积 < minBlob*总不透明面积 的清掉
+  {const {L,sizes,n}=label(i=>a[i]>0.02);let tot=0;for(let l=1;l<=n;l++)tot+=sizes[l];
+    const big=Math.max(...sizes.slice(1),0);const lim=Math.max(30,Math.min(minBlob*tot,big*0.5));
+    const rs=new Float64Array(n+1);for(let i=0;i<N;i++)if(L[i])rs[L[i]]+=raw[i];
+    // 小块,或者“整体偏透明”(平均原始透明度<0.6)的块,一并清掉;最大的块不动
+    for(let i=0;i<N;i++){const l=L[i];if(l&&sizes[l]<big&&(sizes[l]<lim||rs[l]/sizes[l]<holeMax))a[i]=0}}
+  for(let i=0;i<N;i++)d[i*4+3]=Math.round(a[i]*255);
+  x.putImageData(im,0,0);
+  return {canvas:out,stats:{before,after:alphaStats(out)}};
 }
 function opaqueRatio(c){
   const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;

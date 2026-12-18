@@ -131,7 +131,7 @@ async function runCut(fresh){
   P.step='busy';P.msg='正在抠图…';render();
   try{
     const r=await cutout(P.photo,p=>{P.msg=`正在抠图… ${Math.round(p*100)}%`;const e=document.getElementById('bmsg');if(e)e.textContent=P.msg},fresh);
-    P.cut=r.canvas;P.method=r.method;P.reason=r.reason;P.parts=desk?split(r.canvas):[r.canvas];P.idx=0;
+    P.cut=r.canvas;P.hist=[];P.brush=null;P.edited=false;P.method=r.method;P.reason=r.reason;P.parts=desk?split(r.canvas):[r.canvas];P.idx=0;
     P.step='A';render();
   }catch(e){console.error(e);toast('这张图片无法处理');go('home')}
 }
@@ -140,19 +140,47 @@ function cutView(){
   if(P.step==='busy')return `<div class="stage"><div class="busy"><div class="spin"></div><div id="bmsg">${P.msg}</div></div></div>`;
   if(P.step==='A')return `<div class="stage"><div class="bgp" style="background-image:url(${P.photoUrl});top:80px;bottom:200px;background-size:contain;background-repeat:no-repeat;filter:brightness(.62) sepia(.55) saturate(.9)"></div>
     <div class="top" style="justify-content:flex-end"><button class="cbtn" data-act="whole" title="识别整张图" style="${P.whole?'color:var(--acc)':''}">${IC.crop}</button></div><div class="tip tipA">点击识别整张图片</div>${P.method==='simple'?`<div class="note"><span>高精度抠图模型没加载成功,用了简易抠图</span><button data-act="retrycut">重试</button></div>`:''}
-    <div id="slot" style="position:absolute;left:0;right:0;top:80px;bottom:200px"></div>
+    <div id="slot" style="position:absolute;left:0;right:0;top:80px;bottom:200px"></div>${!P.whole?`<div class="btools"><button class="${P.brush==='erase'?'on':''}" data-act="brush" data-v="erase">擦除</button><button class="${P.brush==='restore'?'on':''}" data-act="brush" data-v="restore">恢复</button>${P.brush?`<input type="range" id="bsz" min="6" max="60" value="${P.bsize||24}" aria-label="笔刷大小"><button data-act="bundo" ${P.hist&&P.hist.length?'':'disabled'}>撤销</button>`:''}</div>`:''}
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 60px)"><button class="cbtn big" data-act="retake">${IC.undo}</button><button class="cbtn acc" data-act="toB">${IC.ok.replace('width:24px','')}</button><button class="cbtn big" data-act="whole">${IC.crop}</button></div></div>`;
   const w=P.cur;
   return `<div class="stage"><div class="glow"></div><img class="stk" src="${w.url}">
     <div class="lab" style="top:62%">${w.rec==='loading'?'<div class="ko rec"><span class="spin sm"></span>识别中…</div>':''}<div class="ko" ${w.rec==='loading'?'hidden':''}>${esc(w.ko)||'?'}<span style="width:20px;height:20px;display:inline-block">${IC.spk}</span></div>${w.zh&&w.rec!=='loading'?`<div class="zh">${esc(w.zh)}</div>`:''}${w.exk&&w.rec!=='loading'?`<div class="exm">${esc(w.exk)}<br>${esc(w.exz||'')}</div>`:''}</div>
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 130px)"><button class="cbtn big" data-act="backA">${IC.undo}</button><button class="cbtn acc" data-act="saveW" ${w.rec==='loading'?'disabled':''}>${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button></div>
+    ${w.cands&&w.cands.length>1&&w.rec!=='loading'?`<div class="alts">${w.cands.map((c,i)=>c.ko===w.ko?'':`<button data-act="alt" data-v="${i}">${esc(c.ko)} · ${esc(c.zh)}</button>`).join('')}</div>`:''}
     <button class="rename" data-act="rename">${IC.pen.replace('class="i"','class="i" style="width:16px;height:16px"')}和你知道的物品名称不一样?点击调整</button>${P.parts.length>1?`<div class="prog" style="position:absolute;top:calc(env(safe-area-inset-top) + 16px);left:50%;transform:translateX(-50%)">${P.idx+1} / ${P.parts.length}</div>`:''}</div>`;
 }
 function cutMount(){
   if(P&&P.step==='A'){const slot=document.getElementById('slot');if(!slot)return;
+    if(P.brush&&!P.whole)return brushMount(slot);
     const src=P.whole?P.photo:P.cut;const c=document.createElement('canvas');c.width=src.width;c.height=src.height;c.getContext('2d').drawImage(src,0,0);
     c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 14px #fffa);'+(P.whole?'border-radius:18px':'');slot.appendChild(c);slot.appendChild(outlineCanvas(src,P.whole))}
   if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked&&!WORKER_URL){P.cur.asked=true;setTimeout(()=>openName(),350)}
+}
+
+// ---------- 手动擦除/恢复笔刷 ----------
+function brushMount(slot){
+  const c=P.cut;c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;touch-action:none';
+  slot.appendChild(c);slot.style.touchAction='none';
+  const ring=document.createElement('div');ring.className='bring';ring.hidden=true;slot.appendChild(ring);
+  const sz=document.getElementById('bsz');if(sz)sz.oninput=()=>{P.bsize=+sz.value};
+  let last=null;
+  const map=e=>{const r=slot.getBoundingClientRect(),k=Math.min(r.width/c.width,r.height/c.height);
+    const ox=r.left+(r.width-c.width*k)/2,oy=r.top+(r.height-c.height*k)/2;return {x:(e.clientX-ox)/k,y:(e.clientY-oy)/k,k,px:e.clientX-r.left,py:e.clientY-r.top}};
+  const stroke=(p,q)=>{
+    const x=c.getContext('2d'),rad=(P.bsize||24)/p.k/2;
+    if(P.brush==='erase'){x.save();x.globalCompositeOperation='destination-out';x.lineCap=x.lineJoin='round';x.lineWidth=rad*2;x.strokeStyle='#000';x.beginPath();x.moveTo(q.x,q.y);x.lineTo(p.x,p.y);x.stroke();x.beginPath();x.arc(p.x,p.y,rad,0,7);x.fill();x.restore()}
+    else{ // 恢复:只把笔刷范围内的原图画回来
+      const t=document.createElement('canvas');t.width=c.width;t.height=c.height;const tx=t.getContext('2d');
+      tx.lineCap=tx.lineJoin='round';tx.lineWidth=rad*2;tx.strokeStyle='#000';tx.fillStyle='#000';tx.beginPath();tx.moveTo(q.x,q.y);tx.lineTo(p.x,p.y);tx.stroke();tx.beginPath();tx.arc(p.x,p.y,rad,0,7);tx.fill();
+      tx.globalCompositeOperation='source-in';tx.drawImage(P.photo,0,0,c.width,c.height);x.drawImage(t,0,0)}
+  };
+  const showRing=p=>{const d=(P.bsize||24);ring.hidden=false;ring.style.cssText=`width:${d}px;height:${d}px;left:${p.px}px;top:${p.py}px`};
+  slot.onpointerdown=e=>{e.preventDefault();try{slot.setPointerCapture(e.pointerId)}catch{}
+    const h=document.createElement('canvas');h.width=c.width;h.height=c.height;h.getContext('2d').drawImage(c,0,0);
+    (P.hist=P.hist||[]).push(h);if(P.hist.length>12)P.hist.shift();P.edited=true;
+    const p=map(e);last=p;stroke(p,p);showRing(p);const u=document.querySelector('[data-act=bundo]');if(u)u.disabled=false};
+  slot.onpointermove=e=>{const p=map(e);showRing(p);if(!last)return;stroke(p,last);last=p};
+  const end=()=>{last=null};slot.onpointerup=end;slot.onpointercancel=end;slot.onpointerleave=()=>{ring.hidden=true};
 }
 // 轮廓线:从透明度求边缘,用锥形遮罩从一端“画”一圈(见 style.css .outl)
 function outlineCanvas(src,whole){
@@ -190,6 +218,8 @@ async function autoName(cur,src){
   try{
     const j=await recognize(src);
     if(!cur.ko){cur.ko=j.ko;cur.zh=j.zh||''}cur.rom=j.romanization||'';cur.exk=j.example_ko||'';cur.exz=j.example_zh||'';cur.rec='done';
+    // 备选词:第 0 项是主答案,其余是 alt;点 chip 即整套替换(词、读音、中文、例句)
+    cur.cands=[{ko:j.ko,zh:j.zh||'',rom:j.romanization||'',exk:j.example_ko||'',exz:j.example_zh||''},...(Array.isArray(j.alt)?j.alt:[]).filter(x=>x&&x.ko).slice(0,2).map(x=>({ko:x.ko,zh:x.zh||'',rom:x.romanization||'',exk:x.example_ko||'',exz:x.example_zh||''}))];
   }catch(e){cur.rec='fail';if(P&&P.cur===cur)toast((e.message||'识别失败')+'');}
   if(P&&P.cur===cur&&S.route==='cut'){render();if(cur.rec==='fail'&&!cur.asked){cur.asked=true;setTimeout(()=>openName(),350)}}
 }
@@ -444,7 +474,7 @@ const A={
   desk:()=>{desk=!desk;const e=document.querySelector('.desk');e.classList.toggle('on',desk);e.textContent=desk?'桌面模式已开':'试试桌面模式,一次拍下多个物体';document.querySelector('.zi').classList.toggle('on',desk)},
   zoom:v=>{zoom=+v;document.querySelectorAll('.zoom button').forEach(b=>b.classList.toggle('on',b.dataset.v==v));const e=document.getElementById('vid');if(e)e.style.transform=`scale(${zoom})`},
   snap,day:v=>go('day',v),closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
-  retake:()=>go('camera'),whole:()=>{P.whole=!P.whole;render()},toB:()=>enterB(),backA:()=>{P.step='A';render()},saveW:saveWord,rename:openName,
+  retake:()=>go('camera'),whole:()=>{P.whole=!P.whole;render()},toB:()=>{if(P.edited){P.parts=desk?split(P.cut):[P.cut];P.idx=0;P.edited=false}P.brush=null;enterB()},brush:v=>{P.brush=P.brush===v?null:v;if(!P.brush&&P.edited){P.parts=desk?split(P.cut):[P.cut];P.idx=0;P.edited=false}render()},bundo:()=>{const h=P.hist&&P.hist.pop();if(!h)return;const x=P.cut.getContext('2d');x.clearRect(0,0,P.cut.width,P.cut.height);x.drawImage(h,0,0);P.edited=true;const u=document.querySelector('[data-act=bundo]');if(u)u.disabled=!P.hist.length},backA:()=>{P.step='A';render()},saveW:saveWord,alt:v=>{const c=P.cur.cands&&P.cur.cands[+v];if(!c)return;Object.assign(P.cur,{ko:c.ko,zh:c.zh,rom:c.rom,exk:c.exk,exz:c.exz});render()},rename:openName,
   relayout:()=>{S.words.filter(w=>dkey(w.created)===S.arg).forEach(w=>{w.x=null});render()},
   retrycut:()=>{if(P)runCut(true)},soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
   deckmenu:()=>sheet(`<div class="list"><button class="row" data-m="1"><span>重新洗牌</span></button><button class="row" data-m="2"><span>退出复习</span></button></div>`,el=>{
