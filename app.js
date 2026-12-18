@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import {romanize,DICT,suggest,hasHangul} from './ko.js';
+import {romanize,DICT,suggest,hasHangul,catOf} from './ko.js';
 import {WORKER_URL} from './config.js';
 import {loadImg,photoCard} from './sticker.js';
 
@@ -32,6 +32,7 @@ function toast(m){$toast.textContent=m;$toast.classList.add('show');clearTimeout
 function applyTheme(){document.documentElement.dataset.theme=S.set.theme}
 async function load(){
   S.words=await db.all('words');S.reviews=await db.all('reviews');
+  for(const w of S.words){if(!w.cat||w.cat==='其他'){const c=catOf(w.ko,w.zh);if(c!==w.cat){w.cat=c;db.put('words',w)}}}
   const s=await db.getKV('settings',null);if(s)Object.assign(S.set,s);applyTheme();
 }
 const saveSet=()=>db.setKV('settings',S.set);
@@ -64,8 +65,8 @@ function speak(t){
 // ---------- 路由 ----------
 function go(r,arg){stopCam();S.route=r;S.arg=arg;render()}
 function render(){
-  const full=['camera','cut','day','deck'].includes(S.route);
-  const tab={home:'home',day:S.dayFrom==='review'?'review':'home',camera:'home',cut:'home',chat:'chat',review:'review',result:'review',deck:'review',me:'me',sub:'me'}[S.route];
+  const full=['camera','cut','day','deck','org'].includes(S.route);
+  const tab={home:'home',org:'home',day:S.dayFrom==='review'?'review':'home',camera:'home',cut:'home',chat:'chat',review:'review',result:'review',deck:'review',me:'me',sub:'me'}[S.route];
   $view.className=full?'full':'';$view.scrollTop=0;
   $nav.classList.toggle('hide',full||S.route==='result');
   $nav.innerHTML=NAV.map(([k,l,i])=>`<button data-act="tab" data-v="${k}" class="${tab===k?'on':''}">${IC[i]}<span>${l}</span></button>`).join('');
@@ -217,8 +218,8 @@ async function hintLookup(hint){
 function openName(){
   const w=P.cur;
   sheet(`<h2>它其实是什么?</h2><input class="in" id="nh" placeholder="中文、韩语、英文都行,例如 电视机" value="${esc(w.hint||'')}" autocomplete="off">
-  <div class="sug" id="sug"></div><button class="pill" style="width:100%" id="nok">确定</button>`,el=>{
-    const h=el.querySelector('#nh'),sg=el.querySelector('#sug'),ok=el.querySelector('#nok');
+  <div class="sug" id="sug"></div><div class="acts stick"><button class="pill sm" style="background:var(--card2);color:var(--fg)" id="ncancel">取消</button><button class="pill sm" id="nok">确定</button></div>`,el=>{
+    const h=el.querySelector('#nh'),sg=el.querySelector('#sug'),ok=el.querySelector('#nok');el.querySelector('#ncancel').onclick=closeSheet;
     const draw=()=>{sg.innerHTML=h.value.trim()?suggest(h.value.trim()).map(d=>`<button data-k="${d[1]}" data-z="${d[0]}">${d[1]} · ${d[0]}</button>`).join(''):''};
     draw();h.oninput=draw;
     sg.onclick=e=>{const b=e.target.closest('button');if(!b)return;h.value=b.dataset.z;draw()};
@@ -249,8 +250,7 @@ function openName(){
 async function saveWord(){
   const w=P.cur;if(!w.ko)return openName();
   speak(w.ko); // 保存时自动读一次;必须在 await 之前同步调用,手机才允许播放
-  const d=DICT.find(d=>d[1]===w.ko||d[0]===w.zh);
-  const rec={ko:w.ko,zh:w.zh,rom:w.rom||romanize(w.ko),exk:w.exk||'',exz:w.exz||'',img:w.blob,color:w.color,created:Date.now(),cat:d?d[2]:'其他',mastered:false};
+  const rec={ko:w.ko,zh:w.zh,rom:w.rom||romanize(w.ko),exk:w.exk||'',exz:w.exz||'',img:w.blob,color:w.color,created:Date.now(),cat:catOf(w.ko,w.zh),mastered:false};
   rec.id=await db.put('words',rec);S.words.push(rec);toast('已保存 '+w.ko);
   P=null;go('day',dkey(Date.now()))
 }
@@ -261,32 +261,52 @@ function dayWords(){
   const o=S.words.filter(w=>dkey(w.created)===S.arg).sort((a,b)=>(a.cell==null?1e9:a.cell)-(b.cell==null?1e9:b.cell)||a.created-b.created||a.id-b.id);
   o.forEach((w,i)=>{if(w.cell!==i){w.cell=i;db.put('words',w)}});return o;
 }
+// 一格:外层 .dw 只负责位置(拖动/让位用 transform),里层 .in 负责抖动,所以两者不冲突
+const tile=(w,i)=>`<div class="dw" data-id="${w.id}" style="--j:${(i%5)*.07}s"><div class="dwi"><div class="pic"><img class="${pc(w)}" src="${wurl(w)}"></div><span class="t">${esc(w.ko)}</span></div><i class="ck"></i></div>`;
 function dayView(){
   const ws=dayWords();const t=ws[0]?md(ws[0].created):(S.arg?md(new Date(S.arg+'T00:00:00')):'');
   return `<div style="padding:calc(env(safe-area-inset-top) + 16px) 20px 0"><div class="top"><button class="cbtn" data-act="tab" data-v="${S.dayFrom||'home'}">${IC.back}</button><span class="ttl">${t} · ${ws.length}个单词</span><button class="cbtn" data-act="relayout">${IC.shuf}</button></div></div>
-  <div class="canvas" id="cv">${ws.length?'<div class="gr">'+ws.map(w=>`<div class="dw" data-id="${w.id}"><div class="pic"><img class="${pc(w)}" src="${wurl(w)}" style="transform:rotate(${(w.id%5)-2}deg)"></div><span class="t">${esc(w.ko)}</span></div>`).join('')+'</div>':`<div class="empty" style="padding-top:120px">${eyes()}还没有拍摄任何单词呢~<br>快看看身边有什么好玩的东西?</div>`}</div>`;
+  <div class="canvas" id="cv">${ws.length?'<div class="gr">'+ws.map(tile).join('')+'</div>':`<div class="empty" style="padding-top:120px">${eyes()}还没有拍摄任何单词呢~<br>快看看身边有什么好玩的东西?</div>`}</div>`;
+}
+// 保存一天里的顺序(cell),日页和整理页共用同一份数据
+async function saveOrder(ids){for(let i=0;i<ids.length;i++){const w=S.words.find(w=>w.id==ids[i]);if(w&&w.cell!==i){w.cell=i;await db.put('words',w)}}}
+// 重画但保持滚动位置
+function keepScroll(){const c=document.getElementById('cv'),y=c?c.scrollTop:0;render();const n=document.getElementById('cv');if(n)n.scrollTop=y}
+// 通用拖动网格:按住后拖动,别的格子 200ms 滑动让位(transform),松手滑进格子;永远不重叠
+// o: {edit(), drag(), onLong(el), onTap(el), onOrder(ids)}
+function dragGrid(gr,o){
+  let cur=null,sx,sy,timer=0,drag=false,tiles,slots,order,idx,from,pid;
+  const stop=()=>{clearTimeout(timer);timer=0};
+  const clear=()=>{gr.classList.remove('dragging');(tiles||[]).forEach(t=>{t.style.transform='';t.classList.remove('drag','drop')});tiles=null};
+  gr.oncontextmenu=e=>e.preventDefault();
+  gr.addEventListener('touchmove',e=>{if(drag)e.preventDefault()},{passive:false});
+  const place=()=>{order.forEach((t,i)=>{if(t===cur)return;const f=tiles.indexOf(t);t.style.transform=`translate(${slots[i].x-slots[f].x}px,${slots[i].y-slots[f].y}px)`})};
+  gr.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el||drag)return;cur=el;sx=e.clientX;sy=e.clientY;pid=e.pointerId;stop();
+    const ed=o.edit(),mouse=e.pointerType==='mouse',canDrag=o.drag();
+    const long=!ed&&o.onLong;if(!long&&!canDrag)return;
+    timer=setTimeout(()=>{timer=0;if(!cur)return;
+      if(long){const t=cur;cur=null;o.onLong(t);return}
+      drag=true;tiles=[...gr.querySelectorAll('.dw')];slots=tiles.map(t=>({x:t.offsetLeft,y:t.offsetTop,w:t.offsetWidth,h:t.offsetHeight}));
+      order=[...tiles];from=idx=tiles.indexOf(cur);gr.classList.add('dragging');cur.classList.add('drag');
+      try{gr.setPointerCapture(pid)}catch{}navigator.vibrate&&navigator.vibrate(12)},
+      long?450:(mouse?0:(ed?150:240)))};
+  gr.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;
+    if(!drag){if(Math.hypot(dx,dy)>10){stop();cur=null}return} // 还没按够时间就移动 = 在滚动
+    cur.style.transform=`translate(${dx}px,${dy}px) scale(1.06)`;
+    const r=gr.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;
+    let b=idx,bd=1e12;slots.forEach((s,i)=>{const d=(px-s.x-s.w/2)**2+(py-s.y-s.h/2)**2;if(d<bd){bd=d;b=i}});
+    if(b!==idx){order.splice(idx,1);order.splice(b,0,cur);idx=b;place()}};
+  gr.onpointercancel=()=>{stop();if(drag){clear()}cur=null;drag=false};
+  gr.onpointerup=e=>{const el=cur;stop();if(!el)return;cur=null;
+    if(!drag){if(Math.hypot(e.clientX-sx,e.clientY-sy)<10)o.onTap(el);return}
+    drag=false;el.classList.remove('drag');el.classList.add('drop');
+    el.style.transform=`translate(${slots[idx].x-slots[from].x}px,${slots[idx].y-slots[from].y}px)`;
+    const ids=order.map(t=>+t.dataset.id),changed=idx!==from;
+    setTimeout(async()=>{clear();if(changed){await o.onOrder(ids)}},210)};
 }
 function dayMount(){
-  const cv=document.getElementById('cv');if(!cv)return;let cur=null,sx,sy,timer=0,drag=false;
-  const stop=()=>{clearTimeout(timer);timer=0};
-  const reset=el=>{if(el){el.classList.remove('drag');el.style.transform=''}};
-  cv.oncontextmenu=e=>e.preventDefault();
-  cv.addEventListener('touchmove',e=>{if(drag)e.preventDefault()},{passive:false}); // 长按进入拖动后,不再滚动页面
-  cv.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el)return;cur=el;drag=false;sx=e.clientX;sy=e.clientY;stop();
-    timer=setTimeout(()=>{if(!cur)return;drag=true;el.classList.add('drag');try{cv.setPointerCapture(e.pointerId)}catch{}navigator.vibrate&&navigator.vibrate(12)},e.pointerType==='mouse'?0:240)};
-  cv.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;
-    if(!drag){if(Math.hypot(dx,dy)>10){stop();cur=null}return} // 还没长按就移动 = 在滚动
-    cur.style.transform=`translate(${dx}px,${dy}px) scale(1.06)`};
-  cv.onpointercancel=()=>{stop();reset(cur);cur=null;drag=false};
-  cv.onpointerup=async e=>{const el=cur;stop();if(!el)return;cur=null;const was=drag;drag=false;
-    const w=S.words.find(w=>w.id==el.dataset.id);const dx=e.clientX-sx,dy=e.clientY-sy;
-    if(!was||Math.hypot(dx,dy)<10){reset(el);openDetail(w);return}
-    const o=dayWords(),gr=cv.querySelector('.gr').getBoundingClientRect(),ch=el.getBoundingClientRect().height||gr.width/2;
-    const col=e.clientX<gr.left+gr.width/2?0:1,row=Math.floor((e.clientY-gr.top)/ch);
-    const to=Math.max(0,Math.min(o.length-1,row*2+col)),from=o.indexOf(w);
-    if(to!==from){const other=o[to];[w.cell,other.cell]=[other.cell,w.cell];await db.put('words',w);await db.put('words',other)}
-    render();
-  };
+  const gr=document.querySelector('#cv .gr');if(!gr)return;
+  dragGrid(gr,{edit:()=>false,drag:()=>true,onTap:el=>openDetail(S.words.find(w=>w.id==el.dataset.id)),onOrder:async ids=>{await saveOrder(ids);keepScroll()}});
 }
 function openDetail(w){
   sheet(`<div class="dtl"><img class="${pc(w)}" src="${wurl(w)}"><div style="font-size:34px;font-weight:900;margin-top:8px">${esc(w.ko)}</div><div style="color:var(--mut)">/${esc(w.rom)}/</div><div style="font-size:20px;margin-top:4px">${esc(w.zh)}</div>
@@ -294,7 +314,7 @@ function openDetail(w){
   <div class="acts"><button class="cbtn big" id="ds">${IC.spk}</button><button class="cbtn big" id="dr">${IC.pen}</button><button class="cbtn big" id="dd" style="color:#ff6b6b">${IC.x}</button></div></div>`,el=>{
     el.querySelector('#ds').onclick=()=>speak(w.ko);
     el.querySelector('#dr').onclick=()=>{closeSheet();renameWord(w)};
-    el.querySelector('#dd').onclick=()=>{closeSheet();confirmDlg('删除这个单词?','删除后无法恢复。','删除','取消',async()=>{await db.del('words',w.id);S.words=S.words.filter(x=>x.id!==w.id);if(S.route==='day'&&!S.words.some(x=>dkey(x.created)===S.arg))go('home');else render()})};
+    el.querySelector('#dd').onclick=()=>{closeSheet();confirmDlg('删除这个单词?','会同时删除它的复习记录,无法恢复。','删除','取消',()=>deleteWords([w.id]))};
   });
 }
 // 改名:只改中文 → 用中文问 Worker,韩语跟着变;只改韩语 → 韩语照原样,中文和例句补上;两个都改 → 都照输入,例句只在对得上时保留
@@ -326,13 +346,13 @@ async function syncWord(w,k,z){
   return r;
 }
 function renameWord(w){
-  sheet(`<h2>改名</h2><input class="in" id="nk" value="${esc(w.ko)}" placeholder="韩语"><input class="in" id="nz" value="${esc(w.zh)}" placeholder="中文"><div class="sub" style="font-size:12px;margin:-2px 0 12px">只改中文:韩语会自动跟着变。只改韩语:中文和例句会自动补上。</div><button class="pill" style="width:100%" id="nok">保存</button>`,el=>{
-    const ok=el.querySelector('#nok');
+  sheet(`<h2>改名</h2><input class="in" id="nk" value="${esc(w.ko)}" placeholder="韩语"><input class="in" id="nz" value="${esc(w.zh)}" placeholder="中文"><div class="sub" style="font-size:12px;margin:-2px 0 12px">只改中文:韩语会自动跟着变。只改韩语:中文和例句会自动补上。</div><div class="acts stick"><button class="pill sm" style="background:var(--card2);color:var(--fg)" id="ncancel">取消</button><button class="pill sm" id="nok">保存</button></div>`,el=>{
+    const ok=el.querySelector('#nok');el.querySelector('#ncancel').onclick=closeSheet;
     ok.onclick=async()=>{const k=el.querySelector('#nk').value.trim(),z=el.querySelector('#nz').value.trim();if(!k)return toast('韩语不能为空');
       if(k===w.ko&&z===w.zh){closeSheet();return}
       ok.disabled=true;ok.textContent='同步中…';
       const r=await syncWord(w,k,z);
-      Object.assign(w,{ko:r.ko,zh:r.zh,rom:r.rom,exk:r.exk,exz:r.exz});const d=DICT.find(d=>d[1]===w.ko||d[0]===w.zh);if(d)w.cat=d[2];
+      Object.assign(w,{ko:r.ko,zh:r.zh,rom:r.rom,exk:r.exk,exz:r.exz});w.cat=catOf(w.ko,w.zh);
       await db.put('words',w);closeSheet();render();toast(r.msg||'已保存「'+w.ko+' · '+w.zh+'」')}});
 }
 
@@ -506,18 +526,81 @@ setInterval(async()=>{
 // ---------- 通用弹层 ----------
 function sheet(html,mount,dlg){
   closeSheet();const m=document.createElement('div');m.className='mask'+(dlg?' dlg':'');m.innerHTML=`<div class="sheet">${html}</div>`;
-  const t0=performance.now();m.onclick=e=>{if(e.target===m&&performance.now()-t0>400){closeSheet();m.dispatchEvent(new Event('close'))}};$app.appendChild(m);mount&&mount(m.querySelector('.sheet'));return m;
+  const t0=performance.now();m.onclick=e=>{if(e.target===m&&performance.now()-t0>400){closeSheet();m.dispatchEvent(new Event('close'))}};$app.appendChild(m);
+  // 键盘弹出时把弹层缩到键盘上方,输入框滚进可见区,按钮不被挡住
+  const vv=window.visualViewport;
+  if(vv){const fit=()=>{m.style.bottom=Math.max(0,window.innerHeight-vv.height-vv.offsetTop)+'px'};fit();vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit);new MutationObserver(()=>{if(!m.isConnected){vv.removeEventListener('resize',fit);vv.removeEventListener('scroll',fit)}}).observe($app,{childList:true})}
+  m.addEventListener('focusin',e=>{if(e.target.matches('input,textarea'))setTimeout(()=>e.target.scrollIntoView({block:'center',behavior:'smooth'}),300)});
+  mount&&mount(m.querySelector('.sheet'));return m;
 }
 function closeSheet(){document.querySelectorAll('.mask').forEach(m=>m.remove())}
 function confirmDlg(t,body,okL,noL,fn){
   sheet(`<h2>${t}</h2><p class="sub center" style="margin-bottom:18px">${body}</p><div class="acts"><button class="pill sm" style="background:var(--card2);color:var(--fg)" id="n">${noL}</button><button class="pill sm" id="y">${okL}</button></div>`,el=>{
     el.querySelector('#n').onclick=closeSheet;el.querySelector('#y').onclick=()=>{closeSheet();fn()}},true);
 }
+let O={tab:'all',cat:null,edit:false,sel:new Set()};
+const CATCOL={'电子产品':'#b9d4ff','饮食':'#f9c9a6','厨房餐具':'#f6e27a','文具学习':'#bff0c8','家居':'#d6b8f5','衣物配饰':'#f9b6c8','自然动物':'#a8e0c0','玩具':'#ffd1a3','出行':'#c8e3f0','其他':'#d9d9d9'};
 function organize(){
   if(!S.words.length)return toast('还没有贴纸');
-  const ws=[...S.words].sort((a,b)=>b.created-a.created);
-  sheet(`<h2>整理贴纸 · ${ws.length}</h2><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${ws.map(w=>`<button data-id="${w.id}" style="background:${w.color};border-radius:18px;padding:8px;color:#111"><img class="${pc(w)}" src="${wurl(w)}" style="width:100%;height:80px;object-fit:contain"><div style="font-weight:800;font-size:13px">${esc(w.ko)}</div></button>`).join('')}</div>`,el=>{
-    el.onclick=e=>{const b=e.target.closest('[data-id]');if(b){const w=S.words.find(w=>w.id==b.dataset.id);openDetail(w)}}});
+  O={tab:'all',cat:null,edit:false,sel:new Set()};go('org');
+}
+function catGroups(){
+  const m=new Map();S.words.forEach(w=>{const c=w.cat||'其他';if(!m.has(c))m.set(c,[]);m.get(c).push(w)});
+  return [...m].map(([c,ws])=>[c,ws.sort((x,y)=>y.created-x.created)]).sort((x,y)=>y[1].length-x[1].length);
+}
+function orgView(){
+  const ed=O.edit;let title,body='';
+  if(O.tab==='albums'&&!O.cat){
+    const cg=catGroups();title=`相册 · ${cg.length}`;
+    body=`<div class="cats albums">${cg.map(([c,ws])=>{const w=ws[0];return `<button class="cat" style="background:${CATCOL[c]||w.color}" data-act="orgcat" data-v="${esc(c)}"><div><b>${esc(c)}</b><small>${ws.length}个单词</small></div><img class="${pc(w)}" src="${wurl(w)}"></button>`}).join('')}</div>`;
+  }else if(O.tab==='albums'){
+    const ws=S.words.filter(w=>(w.cat||'其他')===O.cat).sort((x,y)=>y.created-x.created);title=`${O.cat} · ${ws.length}`;
+    body=`<div class="gr c3" data-fixed="1">${ws.map(tile).join('')}</div>`;
+  }else{
+    const g=groups();title=`整理贴纸 · ${S.words.length}`;
+    body=[...g].sort((x,y)=>x[0]<y[0]?1:-1).map(([k,ws])=>{const o=[...ws].sort((a,b)=>(a.cell==null?1e9:a.cell)-(b.cell==null?1e9:b.cell)||a.created-b.created||a.id-b.id);
+      return `<div class="dh">${md(ws[0].created)} · ${ws.length}</div><div class="gr c3" data-day="${k}">${o.map(tile).join('')}</div>`}).join('');
+  }
+  const back=`<button class="cbtn" data-act="orgback">${IC.back}</button>`;
+  const right=ed?`<button class="donebtn" data-act="orgdone">完成</button>`:`<div style="width:44px"></div>`;
+  const seg=O.cat?'':`<div class="seg"><button class="${O.tab==='all'?'on':''}" data-act="orgtab" data-v="all">全部</button><button class="${O.tab==='albums'?'on':''}" data-act="orgtab" data-v="albums">相册</button></div>`;
+  const bar=ed?`<div class="selbar"><button data-act="orgall">${orgAll()?'取消全选':'全选'}</button><button class="del" data-act="orgdel" ${O.sel.size?'':'disabled'}>删除(${O.sel.size})</button></div>`:'';
+  return `<div style="padding:calc(env(safe-area-inset-top) + 16px) 20px 0"><div class="top">${back}<span class="ttl">${title}</span>${right}</div>${seg}</div>
+  <div class="canvas org ${ed?'edit':''} ${O.cat?'':'hasseg'}" id="cv">${body}</div>${bar}`;
+}
+const orgVisible=()=>[...document.querySelectorAll('#cv .dw')].map(e=>+e.dataset.id);
+function orgAll(){const v=orgVisible();return v.length>0&&v.every(id=>O.sel.has(id))}
+function orgUpdate(){
+  document.querySelectorAll('#cv .dw').forEach(e=>e.classList.toggle('sel',O.sel.has(+e.dataset.id)));
+  const b=document.querySelector('.selbar');if(b){b.children[0].textContent=orgAll()?'取消全选':'全选';const d=b.children[1];d.textContent=`删除(${O.sel.size})`;d.disabled=!O.sel.size}
+}
+function orgMount(){
+  document.querySelectorAll('#cv .gr').forEach(gr=>{
+    const fixed=!!gr.dataset.fixed;
+    dragGrid(gr,{edit:()=>O.edit,drag:()=>O.edit&&!fixed,
+      onLong:el=>{O.edit=true;O.sel=new Set([+el.dataset.id]);keepScroll();navigator.vibrate&&navigator.vibrate(15)},
+      onTap:el=>{const id=+el.dataset.id;if(O.edit){O.sel.has(id)?O.sel.delete(id):O.sel.add(id);orgUpdate()}else openDetail(S.words.find(w=>w.id===id))},
+      onOrder:async ids=>{await saveOrder(ids);keepScroll()}});
+  });
+  orgUpdate();
+}
+// 删除:单个和批量走同一条路,保证不留残渣
+async function deleteWords(ids){
+  const set=new Set(ids.map(Number)),gone=S.words.filter(w=>set.has(w.id));if(!gone.length)return;
+  const days=new Set(gone.map(w=>dkey(w.created)));
+  for(const w of gone)await db.del('words',w.id);
+  for(const r of await db.all('reviews'))if(set.has(r.wordId))await db.del('reviews',r.id); // 复习记录
+  S.words=S.words.filter(w=>!set.has(w.id));S.reviews=S.reviews.filter(r=>!set.has(r.wordId));
+  gone.forEach(w=>{const u=urls.get(w.id);if(u){URL.revokeObjectURL(u);urls.delete(w.id)}}); // 图片地址
+  if(D){D.cards=D.cards.filter(w=>!set.has(w.id));D.res=D.res.filter(x=>!set.has(x.w.id));D.i=Math.min(D.i,D.cards.length);if(!D.cards.length)D=null}
+  for(const k of days)await saveOrder(S.words.filter(w=>dkey(w.created)===k).sort((a,b)=>(a.cell==null?1e9:a.cell)-(b.cell==null?1e9:b.cell)||a.created-b.created||a.id-b.id).map(w=>w.id)); // 重新编号,不留空洞
+  O.sel=new Set([...O.sel].filter(id=>!set.has(id)));
+  if(S.route==='day'&&!S.words.some(x=>dkey(x.created)===S.arg))return go('home');
+  if(S.route==='org'){
+    if(!S.words.length)return go('home');
+    if(O.cat&&!S.words.some(w=>(w.cat||'其他')===O.cat)){O.cat=null;O.edit=false}
+  }
+  keepScroll();
 }
 
 // ---------- 动作分发 ----------
@@ -525,7 +608,12 @@ const A={
   tab:v=>go(v),camera:()=>go('camera'),album:()=>document.getElementById('file')?.click(),
   snap,cropok:()=>{if(P&&P.step==='crop')finishPhoto(P.img,P.crop)},day:v=>{S.dayFrom='home';go('day',v)},calday:v=>{S.dayFrom='review';go('day',v)},closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
   retake:()=>go('camera'),saveW:saveWord,alt:v=>{const c=P.cur.cands&&P.cur.cands[+v];if(!c)return;Object.assign(P.cur,{ko:c.ko,zh:c.zh,rom:c.rom,exk:c.exk,exz:c.exz});render()},rename:openName,
-  relayout:()=>{shuffle(S.words.filter(w=>dkey(w.created)===S.arg)).forEach((w,i)=>{w.cell=i;db.put('words',w)});render()},
+  relayout:async()=>{await saveOrder(shuffle(S.words.filter(w=>dkey(w.created)===S.arg)).map(w=>w.id));render()},
+  orgtab:v=>{O.tab=v;O.cat=null;O.edit=false;O.sel=new Set();render()},orgcat:v=>{O.cat=v;O.edit=false;O.sel=new Set();render()},
+  orgback:()=>{if(O.cat){O.cat=null;O.edit=false;O.sel=new Set();render()}else go('home')},
+  orgdone:()=>{O.edit=false;O.sel=new Set();keepScroll()},
+  orgall:()=>{if(orgAll())O.sel=new Set();else orgVisible().forEach(id=>O.sel.add(id));orgUpdate()},
+  orgdel:()=>{const n=O.sel.size;if(!n)return;confirmDlg(`删除 ${n} 个单词?`,'会同时删除它们的复习记录,无法恢复。','删除','取消',async()=>{await deleteWords([...O.sel]);toast(`已删除 ${n} 个单词`)})},
   soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
   deckmenu:()=>sheet(`<div class="list"><button class="row" data-m="1"><span>重新洗牌</span></button><button class="row" data-m="2"><span>退出复习</span></button></div>`,el=>{
     el.onclick=e=>{const b=e.target.closest('[data-m]');if(!b)return;closeSheet();if(b.dataset.m==='2')go('review');else{D.cards=shuffle(D.cards);D.i=0;D.res=[];render()}}}),
@@ -538,8 +626,8 @@ const A={
 };
 $app.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;e.stopPropagation();const f=A[b.dataset.act];f&&f(b.dataset.v)});
 
-const VIEWS={home:homeView,camera:camView,cut:cutView,day:dayView,chat:chatView,review:reviewView,deck:()=>D?deckView():'',result:resultView,me:meView};
-const MOUNT={camera:camMount,cut:cutMount,day:dayMount,deck:deckMount,result:resultMount,review:reviewMount,me:meMount};
+const VIEWS={org:orgView,home:homeView,camera:camView,cut:cutView,day:dayView,chat:chatView,review:reviewView,deck:()=>D?deckView():'',result:resultView,me:meView};
+const MOUNT={org:orgMount,camera:camMount,cut:cutMount,day:dayMount,deck:deckMount,result:resultMount,review:reviewMount,me:meMount};
 
 window.__app={S,go,process,db,render,get P(){return P}};
 await load();render();
