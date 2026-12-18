@@ -65,7 +65,7 @@ function speak(t){
 function go(r,arg){stopCam();S.route=r;S.arg=arg;render()}
 function render(){
   const full=['camera','cut','day','deck'].includes(S.route);
-  const tab={home:'home',day:'home',camera:'home',cut:'home',chat:'chat',review:'review',result:'review',deck:'review',me:'me',sub:'me'}[S.route];
+  const tab={home:'home',day:S.dayFrom==='review'?'review':'home',camera:'home',cut:'home',chat:'chat',review:'review',result:'review',deck:'review',me:'me',sub:'me'}[S.route];
   $view.className=full?'full':'';$view.scrollTop=0;
   $nav.classList.toggle('hide',full||S.route==='result');
   $nav.innerHTML=NAV.map(([k,l,i])=>`<button data-act="tab" data-v="${k}" class="${tab===k?'on':''}">${IC[i]}<span>${l}</span></button>`).join('');
@@ -98,47 +98,79 @@ let stream=null;
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
 function camView(){
   return `<div class="cam"><video id="vid" playsinline muted autoplay></video><div class="vf"><i></i><i></i><i></i><i></i></div>
-  <div class="camhint">请将物体置于框内</div>
-  <div class="camctl"><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button><button class="shutter sm" data-act="snap" aria-label="拍照"><span class="ring"></span><span class="core"></span></button><button class="cbtn big" data-act="album">${IC.img}</button></div></div>
-  <input type="file" id="file" accept="image/*" hidden>`;
+  <div class="camhint">照片会裁成正方形,请把物体放在框里</div>
+  <div class="camctl"><button class="albtn" data-act="album" aria-label="从相册选择"><span class="albi">${IC.img}</span><b>相册</b></button><button class="shutter sm" data-act="snap" aria-label="拍照"><span class="ring"></span><span class="core"></span></button><button class="cbtn big" data-act="tab" data-v="home" aria-label="关闭">${IC.x}</button></div></div>
+  <input type="file" id="file" class="fi" accept="image/*">`;
 }
 async function camMount(){
-  document.getElementById('file').onchange=e=>{const f=[...e.target.files];if(f.length)process(f[0])};
+  document.getElementById('file').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)process(f[0],true)};
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920}},audio:false});
     const v=document.getElementById('vid');if(!v){stopCam();return}v.srcObject=stream;
   }catch(e){
-    document.querySelector('.cam').insertAdjacentHTML('beforeend',`<div class="camerr"><div>无法使用相机<br><small>请允许相机权限,或从相册选择照片</small></div><button class="pill sm" data-act="album">从相册选择</button></div>`);
+    document.querySelector('.cam').insertAdjacentHTML('beforeend',`<div class="camerr"><div>无法使用相机<br><small>请允许相机权限,或从相册选择照片</small></div><button class="pill sm" data-act="album">${IC.img}从相册选择</button></div>`);
   }
 }
 function snap(){
   const v=document.getElementById('vid');if(!v||!v.videoWidth)return toast('相机还没准备好');
-  const w=v.videoWidth,h=v.videoHeight,cw=w,ch=h,c=document.createElement('canvas');c.width=cw;c.height=ch;
-  c.getContext('2d').drawImage(v,0,0,cw,ch);c.toBlob(process,'image/jpeg',.92);
+  const w=v.videoWidth,h=v.videoHeight,s=Math.min(w,h),o=Math.min(s,1280),c=document.createElement('canvas');c.width=c.height=o; // 取画面正中间的正方形,和取景框一致
+  c.getContext('2d').drawImage(v,(w-s)/2,(h-s)/2,s,s,0,0,o,o);c.toBlob(b=>process(b),'image/jpeg',.92);
 }
 
 // ---------- 照片处理与确认 ----------
 let P=null;
 const phc=b=>b&&b.type==='image/jpeg'?' ph':''; // 新卡片是照片(JPEG,加白边圆角);旧贴纸是透明 PNG,保持原样
 const pc=w=>phc(w&&w.img).trim();
-async function process(blob){
+async function process(blob,ask){
   stopCam();P={step:'busy',msg:'正在处理照片…'};go('cut');
   try{
-    const img=await loadImg(blob);const st=await photoCard(img);
+    const img=await loadImg(blob);
+    if(ask){const iw=img.naturalWidth,ih=img.naturalHeight;P={step:'crop',img,z:1,cx:iw/2,cy:ih/2};render();return} // 相册图:先让用户框出正方形
+    await finishPhoto(img,null);
+  }catch(e){console.error(e);toast('这张图片无法处理');go('home')}
+}
+async function finishPhoto(img,crop){
+  P={step:'busy',msg:'正在处理照片…'};render();
+  try{
+    const st=await photoCard(img,crop);
     P.cur={blob:st.blob,color:st.color,url:URL.createObjectURL(st.blob),ko:'',zh:''};P.step='B';render();autoName(P.cur,st.canvas);
   }catch(e){console.error(e);toast('这张图片无法处理');go('home')}
 }
+function cropView(){
+  return `<div class="stage"><div class="croptip">拖动移动,双指或滑块缩放</div><div class="cropbox"><canvas id="cc"></canvas><div class="vf"><i></i><i></i><i></i><i></i></div></div>
+  <div class="czw"><input type="range" id="cz" min="1" max="4" step="0.01" value="${P.z}"></div>
+  <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 70px)"><button class="cbtn big" data-act="retake" aria-label="重选">${IC.undo}</button><button class="cbtn acc" data-act="cropok" aria-label="确定">${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home" aria-label="取消">${IC.x}</button></div></div>`;
+}
+function cropMount(){
+  const cv=document.getElementById('cc');if(!cv||!P||P.step!=='crop')return;
+  const B=cv.getBoundingClientRect().width||340;cv.width=cv.height=Math.round(B*2);
+  const g=cv.getContext('2d'),img=P.img,iw=img.naturalWidth,ih=img.naturalHeight,m=Math.min(iw,ih),zs=document.getElementById('cz');
+  const draw=()=>{const s=m/P.z;P.cx=Math.min(iw-s/2,Math.max(s/2,P.cx));P.cy=Math.min(ih-s/2,Math.max(s/2,P.cy));
+    g.drawImage(img,P.cx-s/2,P.cy-s/2,s,s,0,0,cv.width,cv.height);P.crop={sx:P.cx-s/2,sy:P.cy-s/2,s}};
+  const zoom=z=>{P.z=Math.min(4,Math.max(1,z));zs.value=P.z;draw()};
+  draw();zs.oninput=()=>{P.z=+zs.value;draw()};
+  const pts=new Map();let d0=0;const dist=()=>{const [a,b]=[...pts.values()];return Math.hypot(a[0]-b[0],a[1]-b[1])||1};
+  cv.onpointerdown=e=>{try{cv.setPointerCapture(e.pointerId)}catch{}pts.set(e.pointerId,[e.clientX,e.clientY]);if(pts.size===2)d0=dist()};
+  cv.onpointermove=e=>{const p=pts.get(e.pointerId);if(!p)return;const dx=e.clientX-p[0],dy=e.clientY-p[1];pts.set(e.pointerId,[e.clientX,e.clientY]);
+    if(pts.size===2){const d=dist();zoom(P.z*d/d0);d0=d;return}
+    const s=m/P.z;P.cx-=dx*s/B;P.cy-=dy*s/B;draw()};
+  cv.onpointerup=cv.onpointercancel=e=>{pts.delete(e.pointerId);d0=0};
+  cv.onwheel=e=>{e.preventDefault();zoom(P.z*Math.exp(-e.deltaY*.002))};
+}
+
 function cutView(){
   if(!P)return '';
+  if(P.step==='crop')return cropView();
   if(P.step==='busy')return `<div class="stage"><div class="busy"><div class="spin"></div><div id="bmsg">${P.msg}</div></div></div>`;
   const w=P.cur;
   return `<div class="stage"><div class="glow"></div><img class="stk${phc(w.blob)}" src="${w.url}">
-    <div class="lab" style="top:${phc(w.blob)?'67%':'62%'}">${w.rec==='loading'?'<div class="ko rec"><span class="spin sm"></span>识别中…</div>':''}<div class="ko" ${w.rec==='loading'?'hidden':''}>${esc(w.ko)||'?'}<button data-act="spk" data-v="${esc(w.ko)}" aria-label="发音" style="width:28px;height:28px;display:inline-flex;vertical-align:middle;margin-left:4px">${IC.spk}</button></div>${w.zh&&w.rec!=='loading'?`<div class="zh">${esc(w.zh)}</div>`:''}${w.exk&&w.rec!=='loading'?`<div class="exm">${esc(w.exk)}<br>${esc(w.exz||'')}</div>`:''}</div>
+    <div class="lab" style="top:${phc(w.blob)?'64%':'62%'}">${w.rec==='loading'?'<div class="ko rec"><span class="spin sm"></span>识别中…</div>':''}<div class="ko" ${w.rec==='loading'?'hidden':''}>${esc(w.ko)||'?'}<button data-act="spk" data-v="${esc(w.ko)}" aria-label="发音" style="width:28px;height:28px;display:inline-flex;vertical-align:middle;margin-left:4px">${IC.spk}</button></div>${w.zh&&w.rec!=='loading'?`<div class="zh">${esc(w.zh)}</div>`:''}${w.exk&&w.rec!=='loading'?`<div class="exm">${esc(w.exk)}<br>${esc(w.exz||'')}</div>`:''}</div>
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 130px)"><button class="cbtn big" data-act="retake">${IC.undo}</button><button class="cbtn acc" data-act="saveW" ${w.rec==='loading'?'disabled':''}>${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button></div>
     ${w.cands&&w.cands.length>1&&w.rec!=='loading'?`<div class="alts">${w.cands.map((c,i)=>c.ko===w.ko?'':`<button data-act="alt" data-v="${i}">${esc(c.ko)} · ${esc(c.zh)}</button>`).join('')}</div>`:''}
     <button class="rename" data-act="rename">${IC.pen.replace('class="i"','class="i" style="width:16px;height:16px"')}和你知道的物品名称不一样?点击调整</button></div>`;
 }
 function cutMount(){
+  if(P&&P.step==='crop')return cropMount();
   if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked&&!WORKER_URL){P.cur.asked=true;setTimeout(()=>openName(),350)}
 }
 async function recognize(canvas){
@@ -224,22 +256,37 @@ async function saveWord(){
 }
 
 // ---------- 日页面 ----------
+// 日页:2 列方形格子,每个单词占一格(w.cell),拖动后和目标格交换,永不重叠。旧的自由坐标词按创建顺序自动排进格子
+function dayWords(){
+  const o=S.words.filter(w=>dkey(w.created)===S.arg).sort((a,b)=>(a.cell==null?1e9:a.cell)-(b.cell==null?1e9:b.cell)||a.created-b.created||a.id-b.id);
+  o.forEach((w,i)=>{if(w.cell!==i){w.cell=i;db.put('words',w)}});return o;
+}
 function dayView(){
-  const ws=S.words.filter(w=>dkey(w.created)===S.arg);const t=ws[0]?md(ws[0].created):(S.arg?md(new Date(S.arg+'T00:00:00')):'');
-  return `<div style="padding:calc(env(safe-area-inset-top) + 16px) 20px 0"><div class="top"><button class="cbtn" data-act="tab" data-v="home">${IC.back}</button><span class="ttl">${t} · ${ws.length}个单词</span><button class="cbtn" data-act="relayout">${IC.shuf}</button></div></div>
-  <div class="canvas" id="cv">${ws.length?'':`<div class="empty" style="padding-top:120px">${eyes()}还没有拍摄任何单词呢~<br>快看看身边有什么好玩的东西?</div>`}${ws.map((w,i)=>{
-    if(w.x==null){w.x=25+(i%2)*50+(Math.random()*8-4);w.y=14+Math.floor(i/2)*26+(Math.random()*6-3);db.put('words',w)}
-    return `<div class="dw" data-id="${w.id}" style="left:${w.x}%;top:${w.y}%;transform:translate(-50%,-50%) rotate(${(w.id%7)-3}deg)"><img class="${pc(w)}" src="${wurl(w)}"><span class="t">${esc(w.ko)}</span></div>`}).join('')}</div>`;
+  const ws=dayWords();const t=ws[0]?md(ws[0].created):(S.arg?md(new Date(S.arg+'T00:00:00')):'');
+  return `<div style="padding:calc(env(safe-area-inset-top) + 16px) 20px 0"><div class="top"><button class="cbtn" data-act="tab" data-v="${S.dayFrom||'home'}">${IC.back}</button><span class="ttl">${t} · ${ws.length}个单词</span><button class="cbtn" data-act="relayout">${IC.shuf}</button></div></div>
+  <div class="canvas" id="cv">${ws.length?'<div class="gr">'+ws.map(w=>`<div class="dw" data-id="${w.id}"><div class="pic"><img class="${pc(w)}" src="${wurl(w)}" style="transform:rotate(${(w.id%5)-2}deg)"></div><span class="t">${esc(w.ko)}</span></div>`).join('')+'</div>':`<div class="empty" style="padding-top:120px">${eyes()}还没有拍摄任何单词呢~<br>快看看身边有什么好玩的东西?</div>`}</div>`;
 }
 function dayMount(){
-  const cv=document.getElementById('cv');if(!cv)return;let cur=null,sx,sy,ox,oy,moved;
-  cv.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el)return;cur=el;try{cv.setPointerCapture(e.pointerId)}catch{}sx=e.clientX;sy=e.clientY;
-    const w=S.words.find(w=>w.id==el.dataset.id);ox=w.x;oy=w.y;moved=false;el.style.zIndex=5};
-  cv.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;if(Math.hypot(dx,dy)>12)moved=true;if(!moved)return;
-    const r=cv.getBoundingClientRect();cur.style.left=(ox+dx/r.width*100)+'%';cur.style.top=(oy+dy/r.height*100)+'%'};
-  cv.onpointercancel=()=>{if(cur){cur.style.zIndex='';cur=null;render()}};
-  cv.onpointerup=async e=>{if(!cur)return;const el=cur;cur=null;const w=S.words.find(w=>w.id==el.dataset.id);
-    if(moved){w.x=parseFloat(el.style.left);w.y=parseFloat(el.style.top);await db.put('words',w)}else openDetail(w)};
+  const cv=document.getElementById('cv');if(!cv)return;let cur=null,sx,sy,timer=0,drag=false;
+  const stop=()=>{clearTimeout(timer);timer=0};
+  const reset=el=>{if(el){el.classList.remove('drag');el.style.transform=''}};
+  cv.oncontextmenu=e=>e.preventDefault();
+  cv.addEventListener('touchmove',e=>{if(drag)e.preventDefault()},{passive:false}); // 长按进入拖动后,不再滚动页面
+  cv.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el)return;cur=el;drag=false;sx=e.clientX;sy=e.clientY;stop();
+    timer=setTimeout(()=>{if(!cur)return;drag=true;el.classList.add('drag');try{cv.setPointerCapture(e.pointerId)}catch{}navigator.vibrate&&navigator.vibrate(12)},e.pointerType==='mouse'?0:240)};
+  cv.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;
+    if(!drag){if(Math.hypot(dx,dy)>10){stop();cur=null}return} // 还没长按就移动 = 在滚动
+    cur.style.transform=`translate(${dx}px,${dy}px) scale(1.06)`};
+  cv.onpointercancel=()=>{stop();reset(cur);cur=null;drag=false};
+  cv.onpointerup=async e=>{const el=cur;stop();if(!el)return;cur=null;const was=drag;drag=false;
+    const w=S.words.find(w=>w.id==el.dataset.id);const dx=e.clientX-sx,dy=e.clientY-sy;
+    if(!was||Math.hypot(dx,dy)<10){reset(el);openDetail(w);return}
+    const o=dayWords(),gr=cv.querySelector('.gr').getBoundingClientRect(),ch=el.getBoundingClientRect().height||gr.width/2;
+    const col=e.clientX<gr.left+gr.width/2?0:1,row=Math.floor((e.clientY-gr.top)/ch);
+    const to=Math.max(0,Math.min(o.length-1,row*2+col)),from=o.indexOf(w);
+    if(to!==from){const other=o[to];[w.cell,other.cell]=[other.cell,w.cell];await db.put('words',w);await db.put('words',other)}
+    render();
+  };
 }
 function openDetail(w){
   sheet(`<div class="dtl"><img class="${pc(w)}" src="${wurl(w)}"><div style="font-size:34px;font-weight:900;margin-top:8px">${esc(w.ko)}</div><div style="color:var(--mut)">/${esc(w.rom)}/</div><div style="font-size:20px;margin-top:4px">${esc(w.zh)}</div>
@@ -250,9 +297,43 @@ function openDetail(w){
     el.querySelector('#dd').onclick=()=>{closeSheet();confirmDlg('删除这个单词?','删除后无法恢复。','删除','取消',async()=>{await db.del('words',w.id);S.words=S.words.filter(x=>x.id!==w.id);if(S.route==='day'&&!S.words.some(x=>dkey(x.created)===S.arg))go('home');else render()})};
   });
 }
+// 改名:只改中文 → 用中文问 Worker,韩语跟着变;只改韩语 → 韩语照原样,中文和例句补上;两个都改 → 都照输入,例句只在对得上时保留
+async function syncWord(w,k,z){
+  const kc=k!==w.ko,zc=z!==w.zh;
+  const r={ko:k,zh:z,rom:romanize(k),exk:w.exk||'',exz:w.exz||'',msg:''};
+  if(!kc&&!zc)return r;
+  const use=j=>{ // 例句只在里面真的出现这个韩语词时才用
+    if(j.example_ko&&j.example_ko.includes(r.ko)){r.exk=j.example_ko;r.exz=j.example_zh||''}else{r.exk='';r.exz=''}
+    if(j.ko===r.ko&&j.romanization)r.rom=j.romanization;
+  };
+  const offline=e=>(e&&e.message?e.message:'没连上识别服务');
+  if(!WORKER_URL){
+    const d=zc&&!kc?DICT.find(d=>d[0]===z):DICT.find(d=>d[1]===k);
+    if(zc&&!kc){if(d){r.ko=d[1];r.rom=romanize(d[1]);r.exk='';r.exz=''}else{r.ko=w.ko;r.rom=w.rom;r.msg='没有识别服务,中文已改,韩语还是「'+w.ko+'」'}}
+    else{r.exk='';r.exz='';if(!zc&&d)r.zh=d[0]}
+    return r;
+  }
+  try{
+    const j=await hintLookup(zc&&!kc?z:k);
+    if(zc&&!kc){r.ko=j.ko;r.rom=romanize(j.ko);use(j)}
+    else if(kc&&!zc){r.zh=j.zh||w.zh;use(j)}
+    else use(j);
+  }catch(e){
+    if(zc&&!kc){r.ko=w.ko;r.rom=w.rom;r.msg=offline(e)+',中文已改成「'+z+'」,韩语暂时还是「'+w.ko+'」,联网后再保存一次就会同步'}
+    else if(kc&&!zc){r.exk='';r.exz='';r.msg=offline(e)+',韩语已改成「'+k+'」,中文和例句暂时没更新'}
+    else{r.exk='';r.exz='';r.msg=offline(e)+',中文和韩语已按你输入的保存,例句已清空'}
+  }
+  return r;
+}
 function renameWord(w){
-  sheet(`<h2>改名</h2><input class="in" id="nk" value="${esc(w.ko)}"><input class="in" id="nz" value="${esc(w.zh)}"><button class="pill" style="width:100%" id="nok">保存</button>`,el=>{
-    el.querySelector('#nok').onclick=async()=>{const k=el.querySelector('#nk').value.trim();if(!k)return toast('韩语不能为空');w.ko=k;w.zh=el.querySelector('#nz').value.trim();w.rom=romanize(k);await db.put('words',w);closeSheet();render()}});
+  sheet(`<h2>改名</h2><input class="in" id="nk" value="${esc(w.ko)}" placeholder="韩语"><input class="in" id="nz" value="${esc(w.zh)}" placeholder="中文"><div class="sub" style="font-size:12px;margin:-2px 0 12px">只改中文:韩语会自动跟着变。只改韩语:中文和例句会自动补上。</div><button class="pill" style="width:100%" id="nok">保存</button>`,el=>{
+    const ok=el.querySelector('#nok');
+    ok.onclick=async()=>{const k=el.querySelector('#nk').value.trim(),z=el.querySelector('#nz').value.trim();if(!k)return toast('韩语不能为空');
+      if(k===w.ko&&z===w.zh){closeSheet();return}
+      ok.disabled=true;ok.textContent='同步中…';
+      const r=await syncWord(w,k,z);
+      Object.assign(w,{ko:r.ko,zh:r.zh,rom:r.rom,exk:r.exk,exz:r.exz});const d=DICT.find(d=>d[1]===w.ko||d[0]===w.zh);if(d)w.cat=d[2];
+      await db.put('words',w);closeSheet();render();toast(r.msg||'已保存「'+w.ko+' · '+w.zh+'」')}});
 }
 
 // ---------- 对话 ----------
@@ -274,9 +355,9 @@ function streak(){
 }
 function calendar(){
   const base=new Date();base.setDate(1);base.setMonth(base.getMonth()+S.calOff);const y=base.getFullYear(),m=base.getMonth();
-  const first=new Date(y,m,1).getDay(),days=new Date(y,m+1,0).getDate();const rv=new Set(S.reviews.map(r=>dkey(r.time)));const today=dkey(Date.now());
+  const first=new Date(y,m,1).getDay(),days=new Date(y,m+1,0).getDate();const rv=new Set(S.reviews.map(r=>dkey(r.time)));const today=dkey(Date.now());const wk=new Set(S.words.map(w=>dkey(w.created)));
   let cells='';for(let i=0;i<first;i++)cells+='<span></span>';
-  for(let d=1;d<=days;d++){const k=`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;cells+=`<div class="dd ${rv.has(k)?'rv':''} ${k===today?'td':''}">${d}</div>`}
+  for(let d=1;d<=days;d++){const k=`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;const hw=wk.has(k);cells+=`<div class="dd ${rv.has(k)?'rv':''} ${k===today?'td':''} ${hw?'hw':''}" data-act="${hw?'calday':'soon'}" data-v="${hw?k:'这天没有单词'}">${d}</div>`}
   return `<div class="cal"><div class="hdr"><button class="cbtn" style="width:34px;height:34px" data-act="cal" data-v="-1">${IC.back}</button><span>${y}年${m+1}月</span><button class="cbtn" style="width:34px;height:34px" data-act="cal" data-v="1">${IC.chev}</button></div><div class="grid">${'日一二三四五六'.split('').map(c=>`<div class="w">${c}</div>`).join('')}${cells}</div></div>`;
 }
 function reviewView(){
@@ -442,9 +523,9 @@ function organize(){
 // ---------- 动作分发 ----------
 const A={
   tab:v=>go(v),camera:()=>go('camera'),album:()=>document.getElementById('file')?.click(),
-  snap,day:v=>go('day',v),closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
+  snap,cropok:()=>{if(P&&P.step==='crop')finishPhoto(P.img,P.crop)},day:v=>{S.dayFrom='home';go('day',v)},calday:v=>{S.dayFrom='review';go('day',v)},closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
   retake:()=>go('camera'),saveW:saveWord,alt:v=>{const c=P.cur.cands&&P.cur.cands[+v];if(!c)return;Object.assign(P.cur,{ko:c.ko,zh:c.zh,rom:c.rom,exk:c.exk,exz:c.exz});render()},rename:openName,
-  relayout:()=>{S.words.filter(w=>dkey(w.created)===S.arg).forEach(w=>{w.x=null});render()},
+  relayout:()=>{shuffle(S.words.filter(w=>dkey(w.created)===S.arg)).forEach((w,i)=>{w.cell=i;db.put('words',w)});render()},
   soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
   deckmenu:()=>sheet(`<div class="list"><button class="row" data-m="1"><span>重新洗牌</span></button><button class="row" data-m="2"><span>退出复习</span></button></div>`,el=>{
     el.onclick=e=>{const b=e.target.closest('[data-m]');if(!b)return;closeSheet();if(b.dataset.m==='2')go('review');else{D.cards=shuffle(D.cards);D.i=0;D.res=[];render()}}}),

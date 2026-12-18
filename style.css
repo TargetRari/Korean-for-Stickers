@@ -88,9 +88,12 @@ h3.sec{font-size:12px;color:var(--mut);font-weight:600;margin:24px 4px 8px}
 .spin{width:38px;height:38px;border-radius:50%;border:4px solid #fff3;border-top-color:var(--acc);animation:sp 1s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 /* day */
-.canvas{position:absolute;left:0;right:0;top:80px;bottom:0;background-image:radial-gradient(#ffffff14 1px,transparent 1px);background-size:22px 22px;touch-action:none}
-.dw{position:absolute;width:128px;transform:translate(-50%,-50%);touch-action:none;text-align:center;user-select:none}
-.dw img{width:100%;pointer-events:none;filter:drop-shadow(0 6px 10px #0008)}
+.canvas{position:absolute;left:0;right:0;top:80px;bottom:0;background-image:radial-gradient(#ffffff14 1px,transparent 1px);background-size:22px 22px;overflow-y:auto;touch-action:pan-y;padding:0 14px calc(env(safe-area-inset-bottom) + 40px);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.gr{display:grid;grid-template-columns:1fr 1fr}
+.dw{position:relative;aspect-ratio:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px;touch-action:pan-y;text-align:center;user-select:none;transition:transform .18s}
+.dw .pic{width:78%;aspect-ratio:1;display:flex;align-items:center;justify-content:center}
+.dw.drag{z-index:5;transition:none;filter:drop-shadow(0 12px 18px #000a)}
+.dw img{max-width:100%;max-height:100%;pointer-events:none;filter:drop-shadow(0 6px 10px #0008)}
 .dw .t{display:inline-block;background:#fff;color:#000;font-size:13px;font-weight:800;border-radius:12px;padding:2px 9px;margin-top:-6px;position:relative}
 /* chat */
 .mascot{display:flex;justify-content:center;margin:10px 0}
@@ -201,6 +204,27 @@ button[disabled]{opacity:.5;pointer-events:none}
 
 
 /* 照片卡片:白边、圆角、淡阴影;旧的透明 PNG 贴纸不带 .ph,保持原样 */
-img.ph{border:3px solid #fff;border-radius:14px;box-shadow:0 6px 16px #0005;background:#fff;filter:none!important;object-fit:cover}
-.stage .stk.ph{max-width:78%;max-height:44%}
+img.ph{border:3px solid #fff;border-radius:14px;box-shadow:0 6px 16px #0005;background:#fff;filter:none!important;object-fit:cover;aspect-ratio:1/1}
+.dw img.ph{width:100%;height:100%}
+.stage .stk.ph{width:min(70vw,36vh);height:auto;max-width:none;max-height:none}
 .wi img.ph,.thumbs img.ph{border-width:2px;border-radius:8px;box-shadow:none}
+
+/* 相机:正方形取景;相册按钮;方形裁剪 */
+.cam video{inset:auto;left:12px;top:calc(env(safe-area-inset-top) + 70px);width:calc(100% - 24px);height:auto;aspect-ratio:1/1;border-radius:22px}
+.cam .vf{left:12px;right:12px;top:calc(env(safe-area-inset-top) + 70px);bottom:auto;aspect-ratio:1/1;padding:0}
+.cam .vf i{width:34px;height:34px}
+.camhint{bottom:auto;top:calc(env(safe-area-inset-top) + 82px + 100vw - 24px)}
+.camerr{bottom:150px}
+.camctl{padding:0 18px;box-sizing:border-box}
+.albtn{display:flex;flex-direction:column;align-items:center;gap:5px;color:#fff;font-size:12px;width:64px}
+.albtn .albi{width:56px;height:56px;border-radius:18px;background:#fff3;display:flex;align-items:center;justify-content:center}
+.albtn b{font-weight:700}
+.fi{position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0}
+.cropbox{position:absolute;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 70px);aspect-ratio:1/1;border-radius:22px;overflow:hidden;touch-action:none;background:#111}
+.stage .cropbox canvas{position:static;width:100%;height:100%;max-width:none;max-height:none;filter:none;display:block}
+.cropbox .vf{inset:0}
+.croptip{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top) + 34px);text-align:center;font-size:13px;color:var(--mut)}
+.czw{position:absolute;left:36px;right:36px;top:calc(env(safe-area-inset-top) + 94px + 100vw - 24px)}
+.czw input{width:100%;accent-color:var(--acc)}
+.cal .dd.hw{position:relative;cursor:pointer}
+.cal .dd.hw::after{content:"";position:absolute;bottom:3px;left:50%;margin-left:-2px;width:4px;height:4px;border-radius:50%;background:currentColor}
