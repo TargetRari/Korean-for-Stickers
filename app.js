@@ -227,21 +227,50 @@ async function enterB(){
   const src=P.whole?P.photo:P.parts[P.idx];const st=await makeSticker(src,{whole:P.whole});
   const prev=P.cur;P.cur={blob:st.blob,color:st.color,url:URL.createObjectURL(st.blob),ko:'',zh:''};P.step='B';render();autoName(P.cur,st.canvas||src);
 }
+// 手动纠正:输入物体实际是什么(中文/韩语/英文),向 Worker 要对应的韩语、读音、例句(不发图片,更省)
+async function hintLookup(hint){
+  const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),15000);
+  try{
+    const r=await fetch(WORKER_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hint}),signal:ctl.signal});
+    if(r.status===429)throw new Error('忙不过来了,请稍后再试');
+    if(!r.ok)throw new Error('识别服务暂时不可用');
+    const j=await r.json();if(!j.ko)throw new Error('没查到这个词');return j;
+  }catch(e){
+    if(!navigator.onLine||e.name==='TypeError')throw new Error('网络不可用');
+    if(e.name==='AbortError')throw new Error('请求超时');
+    throw e;
+  }finally{clearTimeout(to)}
+}
 function openName(){
   const w=P.cur;
-  sheet(`<h2>调整名称</h2><input class="in" id="nk" placeholder="韩语,例如 안경" value="${esc(w.ko)}"><input class="in" id="nz" placeholder="中文,例如 眼镜" value="${esc(w.zh)}">
+  sheet(`<h2>它其实是什么?</h2><input class="in" id="nh" placeholder="中文、韩语、英文都行,例如 电视机" value="${esc(w.hint||'')}" autocomplete="off">
   <div class="sug" id="sug"></div><button class="pill" style="width:100%" id="nok">确定</button>`,el=>{
-    const k=el.querySelector('#nk'),z=el.querySelector('#nz'),sg=el.querySelector('#sug');
-    const draw=()=>{const q=z.value||k.value;sg.innerHTML=suggest(q).map(d=>`<button data-k="${d[1]}" data-z="${d[0]}">${d[1]} · ${d[0]}</button>`).join('')};
-    draw();k.oninput=z.oninput=draw;
-    sg.onclick=e=>{const b=e.target.closest('button');if(!b)return;k.value=b.dataset.k;z.value=b.dataset.z};
-    el.querySelector('#nok').onclick=async()=>{
-      let kk=k.value.trim(),zz=z.value.trim();
-      if(!kk&&zz){const d=DICT.find(d=>d[0]===zz);if(d)kk=d[1];else if('Translator' in self){try{const t=await Translator.create({sourceLanguage:'zh',targetLanguage:'ko'});kk=(await t.translate(zz)).trim()}catch{}}}
-      if(kk&&!zz){const d=DICT.find(d=>d[1]===kk);if(d)zz=d[0]}
-      if(!kk)return toast('请输入或选择韩语');
-      w.ko=kk;w.zh=zz;closeSheet();render();
+    const h=el.querySelector('#nh'),sg=el.querySelector('#sug'),ok=el.querySelector('#nok');
+    const draw=()=>{sg.innerHTML=h.value.trim()?suggest(h.value.trim()).map(d=>`<button data-k="${d[1]}" data-z="${d[0]}">${d[1]} · ${d[0]}</button>`).join(''):''};
+    draw();h.oninput=draw;
+    sg.onclick=e=>{const b=e.target.closest('button');if(!b)return;h.value=b.dataset.z;draw()};
+    ok.onclick=async()=>{
+      const q=h.value.trim();if(!q)return toast('请输入它是什么');
+      const dict=DICT.find(d=>d[0]===q||d[1]===q);
+      const apply=o=>{Object.assign(w,o,{rec:'done',hint:q});closeSheet();if(P&&P.cur===w&&S.route==='cut')render()};
+      if(!WORKER_URL){ // 没有识别服务:只能用内置词典/翻译
+        let kk=hasHangul(q)?q:dict?dict[1]:'',zz=hasHangul(q)?(dict?dict[0]:''):q;
+        if(!kk&&'Translator' in self){try{const t=await Translator.create({sourceLanguage:'zh',targetLanguage:'ko'});kk=(await t.translate(q)).trim()}catch{}}
+        if(!kk)toast('没有识别服务,已把「'+q+'」存为中文名,韩语请稍后补上');
+        return apply({ko:kk,zh:zz,rom:kk?romanize(kk):'',exk:'',exz:''});
+      }
+      ok.disabled=true;ok.textContent='查询中…';
+      try{
+        const j=await hintLookup(q);
+        apply({ko:hasHangul(q)?q:j.ko,zh:hasHangul(q)?(j.zh||(dict?dict[0]:'')):(j.zh||q),rom:j.romanization||romanize(j.ko),exk:j.example_ko||'',exz:j.example_zh||''});
+      }catch(e){
+        // 失败/离线:输入的字当作中文名保留;输入是韩语则当作韩语名。词典里有就顺便补上
+        const kk=hasHangul(q)?q:dict?dict[1]:'',zz=hasHangul(q)?(dict?dict[0]:''):q;
+        toast((e.message||'请求失败')+',已把「'+q+'」先存为'+(hasHangul(q)?'韩语':'中文')+'名称'+(kk?'':',韩语请联网后再点一次'));
+        apply({ko:kk,zh:zz,rom:kk?romanize(kk):'',exk:'',exz:''});
+      }
     };
+    setTimeout(()=>h.focus(),350);
   });
 }
 async function saveWord(){
