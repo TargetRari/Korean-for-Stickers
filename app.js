@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import {romanize,DICT,suggest,hasHangul} from './ko.js';
 import {WORKER_URL} from './config.js';
-import {loadImg,fit,cutout,split,makeSticker,toBlob} from './sticker.js';
+import {loadImg,fit,cutout,split,makeSticker,toBlob,preloadModel} from './sticker.js';
 
 const $app=document.getElementById('app'),$view=document.getElementById('view'),$nav=document.getElementById('nav'),$toast=document.getElementById('toast');
 const P_=(d)=>`<svg class="i" viewBox="0 0 24 24">${d}</svg>`;
@@ -37,13 +37,29 @@ async function load(){
 const saveSet=()=>db.setKV('settings',S.set);
 
 // ---------- 朗读 ----------
-function koVoices(){return(window.speechSynthesis?speechSynthesis.getVoices():[]).filter(v=>v.lang.toLowerCase().startsWith('ko'))}
-function speak(t){
-  if(!window.speechSynthesis)return toast('此浏览器不支持朗读');
-  speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='ko-KR';u.rate=S.set.rate;
-  const v=koVoices().find(v=>v.name===S.set.voice)||koVoices()[0];if(v)u.voice=v;speechSynthesis.speak(u);
+// ---------- 朗读 ----------
+// 安卓上语音列表加载很晚:监听 voiceschanged,并在启动后多次重取
+let VOICES=[];
+function refreshVoices(){try{if(window.speechSynthesis){const v=speechSynthesis.getVoices();if(v&&v.length)VOICES=v}}catch{}}
+function koVoices(){refreshVoices();return VOICES.filter(v=>/^ko([-_]|$)/i.test(v.lang||''))}
+if(window.speechSynthesis){refreshVoices();speechSynthesis.addEventListener&&speechSynthesis.addEventListener('voiceschanged',refreshVoices);
+  [500,1500,4000].forEach(t=>setTimeout(refreshVoices,t))}
+function ttsHelp(why){
+  sheet(`<h2>没有韩语语音</h2><div class="doc"><p>${why||'这台手机没有可用的韩语朗读语音。'}</p><p>请打开手机「设置」→「系统/无障碍」→「文字转语音输出」(不同品牌名称略有不同),安装或启用「Google 文字转语音」的韩语(한국어)语音数据,然后回来再点一次喇叭。</p></div>`);
 }
-if(window.speechSynthesis)speechSynthesis.onvoiceschanged=()=>{};
+// 必须在点击处理函数里同步调用(中间不能有 await),否则手机浏览器会拒绝播放
+function speak(t){
+  const ss=window.speechSynthesis;
+  if(!ss||!window.SpeechSynthesisUtterance)return ttsHelp('此浏览器不支持朗读。');
+  const u=new SpeechSynthesisUtterance(t);u.lang='ko-KR';u.rate=S.set.rate||1;
+  const kv=koVoices();const v=kv.find(v=>v.name===S.set.voice)||kv[0];if(v){u.voice=v;u.lang=v.lang||'ko-KR'}
+  let started=false,failed=false;
+  u.onstart=()=>{started=true};
+  u.onerror=e=>{if(failed||started||e.error==='canceled'||e.error==='interrupted')return;failed=true;ttsHelp()};
+  if(ss.speaking||ss.pending)ss.cancel();
+  ss.speak(u);if(ss.paused)ss.resume();
+  setTimeout(()=>{if(!started&&!failed&&!ss.speaking){failed=true;ttsHelp(kv.length?'朗读没有响应。':'')}},2500);
+}
 
 // ---------- 路由 ----------
 function go(r,arg){stopCam();S.route=r;S.arg=arg;render()}
@@ -107,11 +123,15 @@ function snap(){
 let P=null;
 async function process(blob){
   stopCam();P={step:'busy',whole:false,parts:[],idx:0,msg:'正在抠图…'};go('cut');
+  try{const img=await loadImg(blob);P.photo=fit(img,1024);P.photoUrl=URL.createObjectURL(await toBlob(P.photo,'image/jpeg',.8))}
+  catch(e){console.error(e);toast('这张图片无法处理');go('home');return}
+  await runCut(false);
+}
+async function runCut(fresh){
+  P.step='busy';P.msg='正在抠图…';render();
   try{
-    const img=await loadImg(blob);P.photo=fit(img,1024);P.photoUrl=URL.createObjectURL(await toBlob(P.photo,'image/jpeg',.8));
-    const r=await cutout(P.photo,p=>{P.msg=`正在抠图… ${Math.round(p*100)}%`;const e=document.getElementById('bmsg');if(e)e.textContent=P.msg});
-    P.cut=r.canvas;P.method=r.method;P.parts=desk?split(r.canvas):[r.canvas];
-    if(r.method==='simple')toast('AI 抠图不可用,已用简易抠图');
+    const r=await cutout(P.photo,p=>{P.msg=`正在抠图… ${Math.round(p*100)}%`;const e=document.getElementById('bmsg');if(e)e.textContent=P.msg},fresh);
+    P.cut=r.canvas;P.method=r.method;P.reason=r.reason;P.parts=desk?split(r.canvas):[r.canvas];P.idx=0;
     P.step='A';render();
   }catch(e){console.error(e);toast('这张图片无法处理');go('home')}
 }
@@ -119,7 +139,7 @@ function cutView(){
   if(!P)return '';
   if(P.step==='busy')return `<div class="stage"><div class="busy"><div class="spin"></div><div id="bmsg">${P.msg}</div></div></div>`;
   if(P.step==='A')return `<div class="stage"><div class="bgp" style="background-image:url(${P.photoUrl});top:80px;bottom:200px;background-size:contain;background-repeat:no-repeat;filter:brightness(.62) sepia(.55) saturate(.9)"></div>
-    <div class="top" style="justify-content:flex-end"><button class="cbtn" data-act="whole" title="识别整张图" style="${P.whole?'color:var(--acc)':''}">${IC.crop}</button></div><div class="tip tipA">点击识别整张图片</div>
+    <div class="top" style="justify-content:flex-end"><button class="cbtn" data-act="whole" title="识别整张图" style="${P.whole?'color:var(--acc)':''}">${IC.crop}</button></div><div class="tip tipA">点击识别整张图片</div>${P.method==='simple'?`<div class="note"><span>高精度抠图模型没加载成功,用了简易抠图</span><button data-act="retrycut">重试</button></div>`:''}
     <div id="slot" style="position:absolute;left:0;right:0;top:80px;bottom:200px"></div>
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 60px)"><button class="cbtn big" data-act="retake">${IC.undo}</button><button class="cbtn acc" data-act="toB">${IC.ok.replace('width:24px','')}</button><button class="cbtn big" data-act="whole">${IC.crop}</button></div></div>`;
   const w=P.cur;
@@ -212,15 +232,17 @@ function dayView(){
 }
 function dayMount(){
   const cv=document.getElementById('cv');if(!cv)return;let cur=null,sx,sy,ox,oy,moved;
-  cv.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el)return;cur=el;cv.setPointerCapture(e.pointerId);sx=e.clientX;sy=e.clientY;
+  cv.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el)return;cur=el;try{cv.setPointerCapture(e.pointerId)}catch{}sx=e.clientX;sy=e.clientY;
     const w=S.words.find(w=>w.id==el.dataset.id);ox=w.x;oy=w.y;moved=false;el.style.zIndex=5};
-  cv.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;if(Math.abs(dx)+Math.abs(dy)>5)moved=true;if(!moved)return;
+  cv.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;if(Math.hypot(dx,dy)>12)moved=true;if(!moved)return;
     const r=cv.getBoundingClientRect();cur.style.left=(ox+dx/r.width*100)+'%';cur.style.top=(oy+dy/r.height*100)+'%'};
+  cv.onpointercancel=()=>{if(cur){cur.style.zIndex='';cur=null;render()}};
   cv.onpointerup=async e=>{if(!cur)return;const el=cur;cur=null;const w=S.words.find(w=>w.id==el.dataset.id);
     if(moved){w.x=parseFloat(el.style.left);w.y=parseFloat(el.style.top);await db.put('words',w)}else openDetail(w)};
 }
 function openDetail(w){
   sheet(`<div class="dtl"><img src="${wurl(w)}"><div style="font-size:34px;font-weight:900;margin-top:8px">${esc(w.ko)}</div><div style="color:var(--mut)">/${esc(w.rom)}/</div><div style="font-size:20px;margin-top:4px">${esc(w.zh)}</div>
+  ${w.exk?`<div style="margin-top:12px;padding:10px 14px;background:#ffffff12;border-radius:14px;text-align:left"><div style="font-weight:700">${esc(w.exk)}</div><div style="color:var(--mut);font-size:13px;margin-top:2px">${esc(w.exz||'')}</div></div>`:''}
   <div class="acts"><button class="cbtn big" id="ds">${IC.spk}</button><button class="cbtn big" id="dr">${IC.pen}</button><button class="cbtn big" id="dd" style="color:#ff6b6b">${IC.x}</button></div></div>`,el=>{
     el.querySelector('#ds').onclick=()=>speak(w.ko);
     el.querySelector('#dr').onclick=()=>{closeSheet();renameWord(w)};
@@ -402,7 +424,7 @@ setInterval(async()=>{
 // ---------- 通用弹层 ----------
 function sheet(html,mount,dlg){
   closeSheet();const m=document.createElement('div');m.className='mask'+(dlg?' dlg':'');m.innerHTML=`<div class="sheet">${html}</div>`;
-  m.onclick=e=>{if(e.target===m){closeSheet();m.dispatchEvent(new Event('close'))}};$app.appendChild(m);mount&&mount(m.querySelector('.sheet'));return m;
+  const t0=performance.now();m.onclick=e=>{if(e.target===m&&performance.now()-t0>400){closeSheet();m.dispatchEvent(new Event('close'))}};$app.appendChild(m);mount&&mount(m.querySelector('.sheet'));return m;
 }
 function closeSheet(){document.querySelectorAll('.mask').forEach(m=>m.remove())}
 function confirmDlg(t,body,okL,noL,fn){
@@ -424,7 +446,7 @@ const A={
   snap,day:v=>go('day',v),closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
   retake:()=>go('camera'),whole:()=>{P.whole=!P.whole;render()},toB:()=>enterB(),backA:()=>{P.step='A';render()},saveW:saveWord,rename:openName,
   relayout:()=>{S.words.filter(w=>dkey(w.created)===S.arg).forEach(w=>{w.x=null});render()},
-  soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
+  retrycut:()=>{if(P)runCut(true)},soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
   deckmenu:()=>sheet(`<div class="list"><button class="row" data-m="1"><span>重新洗牌</span></button><button class="row" data-m="2"><span>退出复习</span></button></div>`,el=>{
     el.onclick=e=>{const b=e.target.closest('[data-m]');if(!b)return;closeSheet();if(b.dataset.m==='2')go('review');else{D.cards=shuffle(D.cards);D.i=0;D.res=[];render()}}}),
   sw:v=>{if(v==='rev'){S.set.revRemind=!S.set.revRemind;if(S.set.revRemind&&'Notification' in window&&Notification.permission==='default')Notification.requestPermission()}saveSet();render()},
@@ -439,6 +461,8 @@ $app.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)r
 const VIEWS={home:homeView,camera:camView,cut:cutView,day:dayView,chat:chatView,review:reviewView,deck:()=>D?deckView():'',result:resultView,me:meView};
 const MOUNT={camera:camMount,cut:cutMount,day:dayMount,deck:deckMount,result:resultMount,review:reviewMount,me:meMount};
 
-window.__app={S,go,process,db};
+window.__app={S,go,process,db,render,get P(){return P}};
 await load();render();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+// 联网且不是流量/省流模式时,空闲后预下载抠图模型,Service Worker 会缓存它
+setTimeout(()=>{const c=navigator.connection;if(navigator.onLine&&!(c&&(c.saveData||c.type==='cellular')))preloadModel()},6000);

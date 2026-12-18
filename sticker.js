@@ -7,20 +7,27 @@ export function fit(src,max){
   c.getContext('2d').drawImage(src,0,0,c.width,c.height);return c;
 }
 let lib;
-async function imgly(){return lib||(lib=import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/+esm'))}
-// 返回 {canvas, method}
-export async function cutout(photo,onProgress){
+const LIBURL='https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/+esm';
+async function imgly(fresh){if(fresh)lib=null;return lib||(lib=import(LIBURL).catch(e=>{lib=null;throw e}))}
+const lim=(p,ms,tag)=>Promise.race([p,new Promise((_,j)=>setTimeout(()=>j(new Error(tag)),ms))]);
+// 后台预下载模型(约 40MB),让 Service Worker 提前缓存;失败不提示
+export async function preloadModel(){
+  try{const m=await lim(imgly(),30000,'lib-timeout');if(m.preload)await lim(m.preload(),300000,'model-timeout')}catch(e){console.warn('模型预下载失败',e)}
+}
+// 返回 {canvas, method:'ai'|'simple', reason}。reason:lib=脚本库没加载,model=模型下载/运行失败或超时,empty=没抠掉东西
+export async function cutout(photo,onProgress,fresh){
+  let reason='';
   try{
-    const m=await Promise.race([imgly(),new Promise((_,j)=>setTimeout(()=>j('timeout'),20000))]);
+    let m;try{m=await lim(imgly(fresh),30000,'lib-timeout')}catch(e){reason='lib';throw e}
     const blob=await toBlob(photo);
-    const out=await Promise.race([
-      m.removeBackground(blob,{progress:(k,a,b)=>onProgress&&onProgress(a/b)}),
-      new Promise((_,j)=>setTimeout(()=>j('timeout'),120000))]);
+    let out;try{
+      out=await lim(m.removeBackground(blob,{progress:(k,a,b)=>onProgress&&onProgress(a/b)}),240000,'model-timeout');
+    }catch(e){reason='model';throw e}
     const img=await loadImg(out);const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;
     c.getContext('2d').drawImage(img,0,0);
-    if(opaqueRatio(c)>0.97)throw 'nothing removed';
-    return {canvas:c,method:'ai'};
-  }catch(e){console.warn('AI 抠图失败，改用简易抠图',e);return {canvas:simpleCut(photo),method:'simple'}}
+    if(opaqueRatio(c)>0.97){reason='empty';throw new Error('nothing removed')}
+    return {canvas:c,method:'ai',reason:''};
+  }catch(e){console.warn('AI 抠图失败,改用简易抠图',reason,e);return {canvas:simpleCut(photo),method:'simple',reason:reason||'model',err:String(e&&e.message||e)}}
 }
 function opaqueRatio(c){
   const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;
