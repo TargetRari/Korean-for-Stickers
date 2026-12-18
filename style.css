@@ -215,3 +215,6 @@ button[disabled]{opacity:.5;pointer-events:none}
 
 .alts{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 92px);display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .alts button{background:#fff2;color:#fff;border:1px solid #fff4;border-radius:16px;padding:6px 12px;font-size:13px}
+
+.zwrap{position:absolute;inset:0;transform-origin:0 0;will-change:transform}
+#slot{touch-action:none}

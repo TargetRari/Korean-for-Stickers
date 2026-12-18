@@ -72,6 +72,64 @@ export function refineAlpha(src,{lo=0.35,hi=0.65,holeMax=0.6,minBlob=0.01}={}){
   x.putImageData(im,0,0);
   return {canvas:out,stats:{before,after:alphaStats(out)}};
 }
+
+// ---- 按用户范围重新精修边缘 ----
+// cut:用户当前的抠图(含手动擦除/恢复);me/mr:擦除/恢复过的像素(白=是)。
+// 1) 用户范围(cut 不透明处)外扩 ~8% 物体大小 → ROI;2) 裁出 ROI 外接框(+边距)重跑抠图模型;
+// 3) 模型透明度 → refineAlpha → 与 ROI 相交;4) 模型在范围内几乎全空/全满 → 退回用户范围+轻微羽化;
+// 5) 擦除像素硬写 0,恢复像素硬写 1。颜色一律取原图,输出尺寸不变。
+// opts.matte(blob)->Promise<canvas>:测试时可注入;默认走 imgly。
+export async function refineRegion(photo,cut,{me,mr,dil=0.08,matte,onProgress}={}){
+  const W=cut.width,H=cut.height,N=W*H;
+  const cd=cut.getContext('2d').getImageData(0,0,W,H).data;
+  const ua=new Float32Array(N);let x0=W,y0=H,x1=-1,y1=-1,cnt=0;
+  for(let i=0;i<N;i++){const v=cd[i*4+3]/255;ua[i]=v;if(v>0.5){cnt++;const px=i%W,py=(i/W)|0;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py}}
+  const before=alphaStats(cut);
+  if(cnt<50)return {canvas:cut,stats:{before,after:before},mode:'empty'};
+  const size=Math.max(x1-x0,y1-y0)+1,r=Math.max(2,Math.round(size*dil));
+  // ROI:缩小到 ≤256 上做圆形膨胀,再放大成软遮罩
+  const k=Math.min(1,256/Math.max(W,H)),w=Math.max(1,Math.round(W*k)),h=Math.max(1,Math.round(H*k)),rr=Math.max(1,Math.round(r*k));
+  const sm=document.createElement('canvas');sm.width=w;sm.height=h;const sx=sm.getContext('2d');sx.drawImage(cut,0,0,w,h);
+  const sd=sx.getImageData(0,0,w,h).data;let m=new Uint8Array(w*h);for(let i=0;i<w*h;i++)m[i]=sd[i*4+3]>127?1:0;
+  const offs=[];for(let dy=-rr;dy<=rr;dy++){const dx=Math.floor(Math.sqrt(rr*rr-dy*dy));offs.push([dy,dx])}
+  const dm=new Uint8Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){if(!m[y*w+x])continue;for(const [dy,dx] of offs){const yy=y+dy;if(yy<0||yy>=h)continue;const a=Math.max(0,x-dx),b=Math.min(w-1,x+dx);for(let xx=a;xx<=b;xx++)dm[yy*w+xx]=1}}
+  const rm=document.createElement('canvas');rm.width=w;rm.height=h;{const rx=rm.getContext('2d'),im=rx.createImageData(w,h);for(let i=0;i<w*h;i++){im.data[i*4+3]=dm[i]?255:0}rx.putImageData(im,0,0)}
+  const rb=document.createElement('canvas');rb.width=W;rb.height=H;const rbx=rb.getContext('2d');rbx.filter='blur(1.5px)';rbx.drawImage(rm,0,0,W,H);rbx.filter='none';
+  const rd=rbx.getImageData(0,0,W,H).data;const roi=new Float32Array(N);for(let i=0;i<N;i++)roi[i]=rd[i*4+3]/255;
+  // 裁剪框
+  const mg=Math.round(size*0.04);let bx0=W,by0=H,bx1=-1,by1=-1;
+  for(let i=0;i<N;i++)if(roi[i]>0.5){const px=i%W,py=(i/W)|0;if(px<bx0)bx0=px;if(px>bx1)bx1=px;if(py<by0)by0=py;if(py>by1)by1=py}
+  bx0=Math.max(0,bx0-mg);by0=Math.max(0,by0-mg);bx1=Math.min(W-1,bx1+mg);by1=Math.min(H-1,by1+mg);
+  const cw=bx1-bx0+1,ch=by1-by0+1;
+  const crop=document.createElement('canvas');crop.width=cw;crop.height=ch;crop.getContext('2d').drawImage(photo,bx0,by0,cw,ch,0,0,cw,ch);
+  let mat=null,note='';
+  try{
+    if(matte)mat=await matte(await toBlob(crop));
+    else{const m=await lim(imgly(),30000,'lib-timeout');const o=await lim(m.removeBackground(await toBlob(crop),{progress:(q,a,b)=>onProgress&&onProgress(a/b)}),240000,'model-timeout');const im=await loadImg(o);mat=document.createElement('canvas');mat.width=im.naturalWidth;mat.height=im.naturalHeight;mat.getContext('2d').drawImage(im,0,0)}
+  }catch(e){console.warn('区域精修失败',e);note=String(e&&e.message||e)}
+  const out=document.createElement('canvas');out.width=W;out.height=H;const ox=out.getContext('2d');ox.drawImage(photo,0,0,W,H);
+  const od=ox.getImageData(0,0,W,H),d=od.data;
+  const ea=me?me.getContext('2d').getImageData(0,0,W,H).data:null,ra=mr?mr.getContext('2d').getImageData(0,0,W,H).data:null;
+  // 模型 alpha(裁剪坐标 → 整图坐标)
+  let ma=null,mode='fallback';
+  if(mat){
+    const mc=document.createElement('canvas');mc.width=cw;mc.height=ch;mc.getContext('2d').drawImage(mat,0,0,cw,ch);
+    const rf=refineAlpha(mc).canvas.getContext('2d').getImageData(0,0,cw,ch).data;
+    ma=new Float32Array(N);let inR=0,inM=0;
+    for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){const i=(y+by0)*W+x+bx0,v=rf[(y*cw+x)*4+3]/255;ma[i]=v;if(ua[i]>0.5){inR++;if(v>0.5)inM++}}
+    const frac=inR?inM/inR:0;note=`model/user=${frac.toFixed(2)}`;
+    if(frac>=0.08&&frac<=0.97)mode='refined';
+  }
+  // 兜底用的用户范围:轻微羽化
+  let fa=null;if(mode==='fallback'){const fc=document.createElement('canvas');fc.width=W;fc.height=H;const fx=fc.getContext('2d');fx.filter='blur(1px)';fx.drawImage(cut,0,0);fx.filter='none';const f=fx.getImageData(0,0,W,H).data;fa=new Float32Array(N);for(let i=0;i<N;i++)fa[i]=f[i*4+3]/255}
+  for(let i=0;i<N;i++){
+    let a=mode==='refined'?ma[i]*roi[i]:fa[i];
+    if(ea&&ea[i*4+3]>127)a=0;else if(ra&&ra[i*4+3]>127)a=1;
+    d[i*4+3]=Math.round(a*255)}
+  ox.putImageData(od,0,0);
+  return {canvas:out,stats:{before,after:alphaStats(out)},mode,note};
+}
 function opaqueRatio(c){
   const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;
   for(let i=3;i<d.length;i+=4)if(d[i]>20)n++;return n/(d.length/4);

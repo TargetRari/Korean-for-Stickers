@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import {romanize,DICT,suggest,hasHangul} from './ko.js';
 import {WORKER_URL} from './config.js';
-import {loadImg,fit,cutout,split,makeSticker,toBlob,preloadModel} from './sticker.js';
+import {loadImg,fit,cutout,split,makeSticker,toBlob,preloadModel,refineRegion} from './sticker.js';
 
 const $app=document.getElementById('app'),$view=document.getElementById('view'),$nav=document.getElementById('nav'),$toast=document.getElementById('toast');
 const P_=(d)=>`<svg class="i" viewBox="0 0 24 24">${d}</svg>`;
@@ -56,8 +56,8 @@ function speak(t){
   let started=false,failed=false;
   u.onstart=()=>{started=true};
   u.onerror=e=>{if(failed||started||e.error==='canceled'||e.error==='interrupted')return;failed=true;ttsHelp()};
-  if(ss.speaking||ss.pending)ss.cancel();
-  ss.speak(u);if(ss.paused)ss.resume();
+  const go=()=>{ss.speak(u);if(ss.paused)ss.resume()};
+  if(ss.speaking||ss.pending){ss.cancel();setTimeout(go,120)}else go();
   setTimeout(()=>{if(!started&&!failed&&!ss.speaking){failed=true;ttsHelp(kv.length?'朗读没有响应。':'')}},2500);
 }
 
@@ -131,20 +131,20 @@ async function runCut(fresh){
   P.step='busy';P.msg='正在抠图…';render();
   try{
     const r=await cutout(P.photo,p=>{P.msg=`正在抠图… ${Math.round(p*100)}%`;const e=document.getElementById('bmsg');if(e)e.textContent=P.msg},fresh);
-    P.cut=r.canvas;P.hist=[];P.brush=null;P.edited=false;P.method=r.method;P.reason=r.reason;P.parts=desk?split(r.canvas):[r.canvas];P.idx=0;
+    P.cut=r.canvas;P.hist=[];P.brush=null;P.edited=false;P.dirty=false;P.maskE=P.maskR=null;P.z=1;P.tx=P.ty=0;P.method=r.method;P.reason=r.reason;P.parts=desk?split(r.canvas):[r.canvas];P.idx=0;
     P.step='A';render();
   }catch(e){console.error(e);toast('这张图片无法处理');go('home')}
 }
 function cutView(){
   if(!P)return '';
   if(P.step==='busy')return `<div class="stage"><div class="busy"><div class="spin"></div><div id="bmsg">${P.msg}</div></div></div>`;
-  if(P.step==='A')return `<div class="stage"><div class="bgp" style="background-image:url(${P.photoUrl});top:80px;bottom:200px;background-size:contain;background-repeat:no-repeat;filter:brightness(.62) sepia(.55) saturate(.9)"></div>
+  if(P.step==='A')return `<div class="stage"><div class="bgp" style="background-image:url(${P.photoUrl});top:80px;bottom:${P.brush?250:200}px;background-size:contain;background-repeat:no-repeat;filter:brightness(.62) sepia(.55) saturate(.9)"></div>
     <div class="top" style="justify-content:flex-end"><button class="cbtn" data-act="whole" title="识别整张图" style="${P.whole?'color:var(--acc)':''}">${IC.crop}</button></div><div class="tip tipA">点击识别整张图片</div>${P.method==='simple'?`<div class="note"><span>高精度抠图模型没加载成功,用了简易抠图</span><button data-act="retrycut">重试</button></div>`:''}
-    <div id="slot" style="position:absolute;left:0;right:0;top:80px;bottom:200px"></div>${!P.whole?`<div class="btools"><button class="${P.brush==='erase'?'on':''}" data-act="brush" data-v="erase">擦除</button><button class="${P.brush==='restore'?'on':''}" data-act="brush" data-v="restore">恢复</button>${P.brush?`<input type="range" id="bsz" min="6" max="60" value="${P.bsize||24}" aria-label="笔刷大小"><button data-act="bundo" ${P.hist&&P.hist.length?'':'disabled'}>撤销</button>`:''}</div>`:''}
+    <div id="slot" style="position:absolute;left:0;right:0;top:80px;bottom:${P.brush?250:200}px;overflow:hidden"></div>${!P.whole?`<div class="btools" style="bottom:calc(env(safe-area-inset-bottom) + ${P.brush?190:142}px)"><button class="${P.brush==='erase'?'on':''}" data-act="brush" data-v="erase">擦除</button><button class="${P.brush==='restore'?'on':''}" data-act="brush" data-v="restore">恢复</button>${P.brush?`<button class="${P.brush==='move'?'on':''}" data-act="brush" data-v="move">移动</button><button data-act="bundo" ${P.hist&&P.hist.length?'':'disabled'}>撤销</button>`:''}</div>${P.brush?`<div class="btools" style="bottom:calc(env(safe-area-inset-bottom) + 142px)"><input type="range" id="bsz" min="6" max="60" value="${P.bsize||24}" aria-label="笔刷大小"><button data-act="zbtn" data-v="out" aria-label="缩小">−</button><button data-act="zbtn" data-v="in" aria-label="放大">+</button><button data-act="zbtn" data-v="reset" id="zl" style="min-width:52px">${(P.z||1).toFixed(1)}x</button></div>`:''}`:''}
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 60px)"><button class="cbtn big" data-act="retake">${IC.undo}</button><button class="cbtn acc" data-act="toB">${IC.ok.replace('width:24px','')}</button><button class="cbtn big" data-act="whole">${IC.crop}</button></div></div>`;
   const w=P.cur;
   return `<div class="stage"><div class="glow"></div><img class="stk" src="${w.url}">
-    <div class="lab" style="top:62%">${w.rec==='loading'?'<div class="ko rec"><span class="spin sm"></span>识别中…</div>':''}<div class="ko" ${w.rec==='loading'?'hidden':''}>${esc(w.ko)||'?'}<span style="width:20px;height:20px;display:inline-block">${IC.spk}</span></div>${w.zh&&w.rec!=='loading'?`<div class="zh">${esc(w.zh)}</div>`:''}${w.exk&&w.rec!=='loading'?`<div class="exm">${esc(w.exk)}<br>${esc(w.exz||'')}</div>`:''}</div>
+    <div class="lab" style="top:62%">${w.rec==='loading'?'<div class="ko rec"><span class="spin sm"></span>识别中…</div>':''}<div class="ko" ${w.rec==='loading'?'hidden':''}>${esc(w.ko)||'?'}<button data-act="spk" data-v="${esc(w.ko)}" aria-label="发音" style="width:28px;height:28px;display:inline-flex;vertical-align:middle;margin-left:4px">${IC.spk}</button></div>${w.zh&&w.rec!=='loading'?`<div class="zh">${esc(w.zh)}</div>`:''}${w.exk&&w.rec!=='loading'?`<div class="exm">${esc(w.exk)}<br>${esc(w.exz||'')}</div>`:''}</div>
     <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 130px)"><button class="cbtn big" data-act="backA">${IC.undo}</button><button class="cbtn acc" data-act="saveW" ${w.rec==='loading'?'disabled':''}>${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button></div>
     ${w.cands&&w.cands.length>1&&w.rec!=='loading'?`<div class="alts">${w.cands.map((c,i)=>c.ko===w.ko?'':`<button data-act="alt" data-v="${i}">${esc(c.ko)} · ${esc(c.zh)}</button>`).join('')}</div>`:''}
     <button class="rename" data-act="rename">${IC.pen.replace('class="i"','class="i" style="width:16px;height:16px"')}和你知道的物品名称不一样?点击调整</button>${P.parts.length>1?`<div class="prog" style="position:absolute;top:calc(env(safe-area-inset-top) + 16px);left:50%;transform:translateX(-50%)">${P.idx+1} / ${P.parts.length}</div>`:''}</div>`;
@@ -157,30 +157,59 @@ function cutMount(){
   if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked&&!WORKER_URL){P.cur.asked=true;setTimeout(()=>openName(),350)}
 }
 
-// ---------- 手动擦除/恢复笔刷 ----------
+// ---------- 手动擦除/恢复笔刷(带缩放/平移) ----------
+// 模式 P.brush:'erase' 擦除 | 'restore' 恢复 | 'move' 移动。两根手指永远只缩放/平移,不画。
+// P.maskE/P.maskR 记录擦除/恢复过的像素(图像尺寸),供 ✓ 后的边缘精修使用。
+const blankLike=c=>{const k=document.createElement('canvas');k.width=c.width;k.height=c.height;return k};
+function ensureMasks(){if(!P.maskR)P.maskR=blankLike(P.cut);if(!P.maskE)P.maskE=blankLike(P.cut)}
+const snapOf=()=>{const s={};for(const [k,src] of [['c',P.cut],['r',P.maskR],['e',P.maskE]]){const t=blankLike(src);t.getContext('2d').drawImage(src,0,0);s[k]=t}return s};
+function putSnap(s){for(const [k,dst] of [['c',P.cut],['r',P.maskR],['e',P.maskE]]){const x=dst.getContext('2d');x.clearRect(0,0,dst.width,dst.height);x.drawImage(s[k],0,0)}}
 function brushMount(slot){
-  const c=P.cut;c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;touch-action:none';
-  slot.appendChild(c);slot.style.touchAction='none';
+  ensureMasks();
+  const c=P.cut;c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none';
+  const wrap=document.createElement('div');wrap.className='zwrap';wrap.appendChild(c);slot.appendChild(wrap);slot.style.touchAction='none';
   const ring=document.createElement('div');ring.className='bring';ring.hidden=true;slot.appendChild(ring);
-  const sz=document.getElementById('bsz');if(sz)sz.oninput=()=>{P.bsize=+sz.value};
-  let last=null;
+  P.z=P.z||1;P.tx=P.tx||0;P.ty=P.ty||0;
+  const bs=document.getElementById('bsz');if(bs)bs.oninput=e=>{P.bsize=+e.target.value};
+  const apply=()=>{const r=slot.getBoundingClientRect();P.z=Math.min(6,Math.max(1,P.z));
+    P.tx=Math.min(0,Math.max(r.width*(1-P.z),P.tx));P.ty=Math.min(0,Math.max(r.height*(1-P.z),P.ty));
+    wrap.style.transform=`translate(${P.tx}px,${P.ty}px) scale(${P.z})`;const zl=document.getElementById('zl');if(zl)zl.textContent=P.z.toFixed(1)+'x'};
+  // 以屏幕点 (cx,cy)(相对 slot)为中心缩放
+  const zoomAt=(cx,cy,f)=>{const z0=P.z;P.z=Math.min(6,Math.max(1,P.z*f));const k=P.z/z0;P.tx=cx-(cx-P.tx)*k;P.ty=cy-(cy-P.ty)*k;apply()};
+  P.zoomBtn=v=>{const r=slot.getBoundingClientRect();if(v==='reset'){P.z=1;P.tx=P.ty=0;apply()}else zoomAt(r.width/2,r.height/2,v==='in'?1.5:1/1.5)};
+  apply();
   const map=e=>{const r=slot.getBoundingClientRect(),k=Math.min(r.width/c.width,r.height/c.height);
-    const ox=r.left+(r.width-c.width*k)/2,oy=r.top+(r.height-c.height*k)/2;return {x:(e.clientX-ox)/k,y:(e.clientY-oy)/k,k,px:e.clientX-r.left,py:e.clientY-r.top}};
+    const px=e.clientX-r.left,py=e.clientY-r.top,wx=(px-P.tx)/P.z,wy=(py-P.ty)/P.z;
+    const ox=(r.width-c.width*k)/2,oy=(r.height-c.height*k)/2;return {x:(wx-ox)/k,y:(wy-oy)/k,k:k*P.z,px,py}};
+  const path=(x,p,q,rad)=>{x.lineCap=x.lineJoin='round';x.lineWidth=rad*2;x.strokeStyle=x.fillStyle='#fff';x.beginPath();x.moveTo(q.x,q.y);x.lineTo(p.x,p.y);x.stroke();x.beginPath();x.arc(p.x,p.y,rad,0,7);x.fill()};
   const stroke=(p,q)=>{
-    const x=c.getContext('2d'),rad=(P.bsize||24)/p.k/2;
-    if(P.brush==='erase'){x.save();x.globalCompositeOperation='destination-out';x.lineCap=x.lineJoin='round';x.lineWidth=rad*2;x.strokeStyle='#000';x.beginPath();x.moveTo(q.x,q.y);x.lineTo(p.x,p.y);x.stroke();x.beginPath();x.arc(p.x,p.y,rad,0,7);x.fill();x.restore()}
-    else{ // 恢复:只把笔刷范围内的原图画回来
-      const t=document.createElement('canvas');t.width=c.width;t.height=c.height;const tx=t.getContext('2d');
-      tx.lineCap=tx.lineJoin='round';tx.lineWidth=rad*2;tx.strokeStyle='#000';tx.fillStyle='#000';tx.beginPath();tx.moveTo(q.x,q.y);tx.lineTo(p.x,p.y);tx.stroke();tx.beginPath();tx.arc(p.x,p.y,rad,0,7);tx.fill();
-      tx.globalCompositeOperation='source-in';tx.drawImage(P.photo,0,0,c.width,c.height);x.drawImage(t,0,0)}
+    const rad=(P.bsize||24)/p.k/2,x=c.getContext('2d'),mr=P.maskR.getContext('2d'),me=P.maskE.getContext('2d');
+    if(P.brush==='erase'){x.save();x.globalCompositeOperation='destination-out';path(x,p,q,rad);x.restore();
+      path(me,p,q,rad);mr.save();mr.globalCompositeOperation='destination-out';path(mr,p,q,rad);mr.restore()}
+    else{const t=blankLike(c),tx=t.getContext('2d');path(tx,p,q,rad);tx.globalCompositeOperation='source-in';tx.drawImage(P.photo,0,0,c.width,c.height);x.drawImage(t,0,0);
+      path(mr,p,q,rad);me.save();me.globalCompositeOperation='destination-out';path(me,p,q,rad);me.restore()}
   };
-  const showRing=p=>{const d=(P.bsize||24);ring.hidden=false;ring.style.cssText=`width:${d}px;height:${d}px;left:${p.px}px;top:${p.py}px`};
+  const showRing=p=>{if(P.brush==='move'){ring.hidden=true;return}const d=P.bsize||24;ring.hidden=false;ring.style.cssText=`width:${d}px;height:${d}px;left:${p.px}px;top:${p.py}px`};
+  const ptr=new Map();let painting=null,last=null,pinch=null,ignore=false;
+  const lp=e=>{const r=slot.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
+  let pe=false,pd=false;
+  const cancelStroke=()=>{if(!painting)return;putSnap(painting);P.edited=pe;P.dirty=pd;P.hist.pop();painting=null;last=null;const u=document.querySelector('[data-act=bundo]');if(u)u.disabled=!P.hist.length};
   slot.onpointerdown=e=>{e.preventDefault();try{slot.setPointerCapture(e.pointerId)}catch{}
-    const h=document.createElement('canvas');h.width=c.width;h.height=c.height;h.getContext('2d').drawImage(c,0,0);
-    (P.hist=P.hist||[]).push(h);if(P.hist.length>12)P.hist.shift();P.edited=true;
+    ptr.set(e.pointerId,lp(e));
+    if(ptr.size>=2){cancelStroke();ignore=true;const [a,b]=[...ptr.values()];pinch={cx:(a.x+b.x)/2,cy:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)||1};ring.hidden=true;return}
+    if(ignore)return;
+    if(P.brush==='move')return;
+    pe=!!P.edited;pd=!!P.dirty;const s=snapOf();(P.hist=P.hist||[]).push(s);if(P.hist.length>12)P.hist.shift();painting=s;P.edited=P.dirty=true;
     const p=map(e);last=p;stroke(p,p);showRing(p);const u=document.querySelector('[data-act=bundo]');if(u)u.disabled=false};
-  slot.onpointermove=e=>{const p=map(e);showRing(p);if(!last)return;stroke(p,last);last=p};
-  const end=()=>{last=null};slot.onpointerup=end;slot.onpointercancel=end;slot.onpointerleave=()=>{ring.hidden=true};
+  slot.onpointermove=e=>{
+    const prev=ptr.get(e.pointerId),cur=lp(e);if(prev)ptr.set(e.pointerId,cur);
+    if(ptr.size>=2&&pinch){const [a,b]=[...ptr.values()];const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,d=Math.hypot(a.x-b.x,a.y-b.y)||1;
+      const z0=P.z;P.z=Math.min(6,Math.max(1,P.z*d/pinch.d));const k=P.z/z0;P.tx=cx-(pinch.cx-P.tx)*k;P.ty=cy-(pinch.cy-P.ty)*k;apply();pinch={cx,cy,d};return}
+    if(P.brush==='move'){if(prev&&ptr.size===1){P.tx+=cur.x-prev.x;P.ty+=cur.y-prev.y;apply()}return}
+    const p=map(e);showRing(p);if(!painting||ignore)return;stroke(p,last);last=p};
+  const up=e=>{ptr.delete(e.pointerId);painting=null;last=null;if(ptr.size<2)pinch=null;if(ptr.size===0)ignore=false};
+  slot.onpointerup=up;slot.onpointercancel=up;slot.onpointerleave=()=>{ring.hidden=true};
+  slot.onwheel=e=>{e.preventDefault();const r=slot.getBoundingClientRect();zoomAt(e.clientX-r.left,e.clientY-r.top,e.deltaY<0?1.15:1/1.15)};
 }
 // 轮廓线:从透明度求边缘,用锥形遮罩从一端“画”一圈(见 style.css .outl)
 function outlineCanvas(src,whole){
@@ -503,7 +532,19 @@ const A={
   desk:()=>{desk=!desk;const e=document.querySelector('.desk');e.classList.toggle('on',desk);e.textContent=desk?'桌面模式已开':'试试桌面模式,一次拍下多个物体';document.querySelector('.zi').classList.toggle('on',desk)},
   zoom:v=>{zoom=+v;document.querySelectorAll('.zoom button').forEach(b=>b.classList.toggle('on',b.dataset.v==v));const e=document.getElementById('vid');if(e)e.style.transform=`scale(${zoom})`},
   snap,day:v=>go('day',v),closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
-  retake:()=>go('camera'),whole:()=>{P.whole=!P.whole;render()},toB:()=>{if(P.edited){P.parts=desk?split(P.cut):[P.cut];P.idx=0;P.edited=false}P.brush=null;enterB()},brush:v=>{P.brush=P.brush===v?null:v;if(!P.brush&&P.edited){P.parts=desk?split(P.cut):[P.cut];P.idx=0;P.edited=false}render()},bundo:()=>{const h=P.hist&&P.hist.pop();if(!h)return;const x=P.cut.getContext('2d');x.clearRect(0,0,P.cut.width,P.cut.height);x.drawImage(h,0,0);P.edited=true;const u=document.querySelector('[data-act=bundo]');if(u)u.disabled=!P.hist.length},backA:()=>{P.step='A';render()},saveW:saveWord,alt:v=>{const c=P.cur.cands&&P.cur.cands[+v];if(!c)return;Object.assign(P.cur,{ko:c.ko,zh:c.zh,rom:c.rom,exk:c.exk,exz:c.exz});render()},rename:openName,
+  retake:()=>go('camera'),whole:()=>{P.whole=!P.whole;render()},toB:async()=>{
+    if(P.dirty&&!P.whole){ // 用户画过:按范围重新精修边缘
+      const sv=P.step;P.step='busy';P.msg='正在优化边缘…';render();
+      try{const r=await refineRegion(P.photo,P.cut,{me:P.maskE,mr:P.maskR,onProgress:p=>{const e=document.getElementById('bmsg');if(e)e.textContent=`正在优化边缘… ${Math.round(p*100)}%`}});
+        P.cut=r.canvas;P.refine=r;if(r.mode==='fallback')toast('边缘没能优化,保留你画的范围')}
+      catch(e){console.error(e)}
+      P.dirty=false;P.hist=[];P.edited=true;P.z=1;P.tx=P.ty=0;
+    }
+    if(P.edited){P.parts=desk?split(P.cut):[P.cut];P.idx=0;P.edited=false}P.brush=null;enterB()},
+  brush:v=>{P.brush=P.brush===v?null:v;if(!P.brush&&P.edited){P.parts=desk?split(P.cut):[P.cut];P.idx=0;P.edited=false}render()},
+  zbtn:v=>P.zoomBtn&&P.zoomBtn(v),
+  bundo:()=>{const h=P.hist&&P.hist.pop();if(!h)return;putSnap(h);P.edited=P.dirty=true;const u=document.querySelector('[data-act=bundo]');if(u)u.disabled=!P.hist.length},
+  backA:()=>{P.step='A';render()},saveW:saveWord,alt:v=>{const c=P.cur.cands&&P.cur.cands[+v];if(!c)return;Object.assign(P.cur,{ko:c.ko,zh:c.zh,rom:c.rom,exk:c.exk,exz:c.exz});render()},rename:openName,
   relayout:()=>{S.words.filter(w=>dkey(w.created)===S.arg).forEach(w=>{w.x=null});render()},
   retrycut:()=>{if(P)runCut(true)},soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
   deckmenu:()=>sheet(`<div class="list"><button class="row" data-m="1"><span>重新洗牌</span></button><button class="row" data-m="2"><span>退出复习</span></button></div>`,el=>{
