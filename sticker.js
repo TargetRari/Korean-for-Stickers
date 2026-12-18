@@ -1,0 +1,98 @@
+// 图像处理：抠图、拆分多物体、加白边、取色
+export const loadImg=blob=>new Promise((res,rej)=>{const u=URL.createObjectURL(blob);const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=u});
+export const toBlob=(c,t='image/png',q)=>new Promise(r=>c.toBlob(r,t,q));
+export function fit(src,max){
+  const w=src.naturalWidth||src.width,h=src.naturalHeight||src.height,k=Math.min(1,max/Math.max(w,h));
+  const c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);
+  c.getContext('2d').drawImage(src,0,0,c.width,c.height);return c;
+}
+let lib;
+async function imgly(){return lib||(lib=import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.5.5/+esm'))}
+// 返回 {canvas, method}
+export async function cutout(photo,onProgress){
+  try{
+    const m=await Promise.race([imgly(),new Promise((_,j)=>setTimeout(()=>j('timeout'),20000))]);
+    const blob=await toBlob(photo);
+    const out=await Promise.race([
+      m.removeBackground(blob,{progress:(k,a,b)=>onProgress&&onProgress(a/b)}),
+      new Promise((_,j)=>setTimeout(()=>j('timeout'),120000))]);
+    const img=await loadImg(out);const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;
+    c.getContext('2d').drawImage(img,0,0);
+    if(opaqueRatio(c)>0.97)throw 'nothing removed';
+    return {canvas:c,method:'ai'};
+  }catch(e){console.warn('AI 抠图失败，改用简易抠图',e);return {canvas:simpleCut(photo),method:'simple'}}
+}
+function opaqueRatio(c){
+  const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;
+  for(let i=3;i<d.length;i+=4)if(d[i]>20)n++;return n/(d.length/4);
+}
+// 兜底：从四边按底色泛洪
+function simpleCut(photo){
+  const c=document.createElement('canvas');c.width=photo.width;c.height=photo.height;
+  const x=c.getContext('2d');x.drawImage(photo,0,0);
+  const im=x.getImageData(0,0,c.width,c.height),d=im.data,W=c.width,H=c.height;
+  const px=(a,b)=>(b*W+a)*4;let r=0,g=0,b2=0,n=0;
+  for(const [a,b] of [[2,2],[W-3,2],[2,H-3],[W-3,H-3],[W>>1,2],[W>>1,H-3],[2,H>>1],[W-3,H>>1]]){const p=px(a,b);r+=d[p];g+=d[p+1];b2+=d[p+2];n++}
+  r/=n;g/=n;b2/=n;
+  const near=p=>Math.abs(d[p]-r)+Math.abs(d[p+1]-g)+Math.abs(d[p+2]-b2)<90;
+  const seen=new Uint8Array(W*H),st=[];
+  const push=(a,b)=>{const k=b*W+a;if(!seen[k]&&near(k*4)){seen[k]=1;st.push(k)}};
+  for(let a=0;a<W;a++){push(a,0);push(a,H-1)}for(let b=0;b<H;b++){push(0,b);push(W-1,b)}
+  while(st.length){const k=st.pop(),a=k%W,b=(k/W)|0;d[k*4+3]=0;
+    if(a>0)push(a-1,b);if(a<W-1)push(a+1,b);if(b>0)push(a,b-1);if(b<H-1)push(a,b+1)}
+  x.putImageData(im,0,0);return c;
+}
+// 桌面模式：按连通域拆成多个物体
+export function split(c){
+  const k=Math.min(1,256/Math.max(c.width,c.height)),w=Math.max(1,Math.round(c.width*k)),h=Math.max(1,Math.round(c.height*k));
+  const s=document.createElement('canvas');s.width=w;s.height=h;const sx=s.getContext('2d');sx.drawImage(c,0,0,w,h);
+  const d=sx.getImageData(0,0,w,h).data;const lab=new Int32Array(w*h);const boxes=[];
+  for(let i=0;i<w*h;i++){if(lab[i]||d[i*4+3]<40)continue;
+    const id=boxes.length+1;const st=[i];lab[i]=id;let x0=w,y0=h,x1=0,y1=0,cnt=0;
+    while(st.length){const p=st.pop(),a=p%w,b=(p/w)|0;cnt++;if(a<x0)x0=a;if(a>x1)x1=a;if(b<y0)y0=b;if(b>y1)y1=b;
+      for(const [da,db] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,-1],[1,-1],[-1,1]]){const na=a+da,nb=b+db;if(na<0||nb<0||na>=w||nb>=h)continue;const q=nb*w+na;if(!lab[q]&&d[q*4+3]>=40){lab[q]=id;st.push(q)}}}
+    boxes.push({id,x0,y0,x1,y1,cnt})}
+  const total=boxes.reduce((a,b)=>a+b.cnt,0)||1;
+  // 合并相近的小块：只留面积 ≥ 4%
+  const keep=boxes.filter(b=>b.cnt/total>=0.04).sort((a,b)=>a.x0-b.x0);
+  if(keep.length<2)return [c];
+  return keep.map(b=>{const pad=3;const X=Math.max(0,b.x0-pad)/k,Y=Math.max(0,b.y0-pad)/k,X2=Math.min(w,b.x1+pad)/k,Y2=Math.min(h,b.y1+pad)/k;
+    const o=document.createElement('canvas');o.width=Math.round(X2-X);o.height=Math.round(Y2-Y);
+    const ox=o.getContext('2d');ox.drawImage(c,X,Y,o.width,o.height,0,0,o.width,o.height);
+    // 去掉别的物体的像素
+    const mk=document.createElement('canvas');mk.width=w;mk.height=h;const mx=mk.getContext('2d');const md=mx.createImageData(w,h);
+    for(let i=0;i<w*h;i++)if(lab[i]===b.id){md.data[i*4+3]=255}mx.putImageData(md,0,0);
+    const m2=document.createElement('canvas');m2.width=o.width;m2.height=o.height;const m2x=m2.getContext('2d');
+    m2x.filter='blur(2px)';m2x.drawImage(mk,X*k,Y*k,o.width*k,o.height*k,0,0,o.width,o.height);m2x.filter='none';
+    ox.globalCompositeOperation='destination-in';ox.drawImage(m2,0,0);return o});
+}
+// 生成贴纸：裁边、缩放、加粗白描边；返回 {blob,color}
+export async function makeSticker(c,{whole=false}={}){
+  let src=c;
+  const W=c.width,H=c.height;let x0=0,y0=0,x1=W,y1=H;
+  if(!whole){
+    const d=c.getContext('2d').getImageData(0,0,W,H).data;x0=W;y0=H;x1=0;y1=0;
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(d[(y*W+x)*4+3]>20){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+    if(x1<=x0||y1<=y0){x0=0;y0=0;x1=W;y1=H}
+  }
+  const bw=x1-x0,bh=y1-y0,k=Math.min(1,420/Math.max(bw,bh)),w=Math.round(bw*k),h=Math.round(bh*k),pad=20,R=9;
+  const o=document.createElement('canvas');o.width=w+pad*2;o.height=h+pad*2;const x=o.getContext('2d');
+  let obj=document.createElement('canvas');obj.width=w;obj.height=h;const ox=obj.getContext('2d');
+  if(whole){ // 整图：圆角矩形
+    ox.beginPath();ox.roundRect(0,0,w,h,Math.min(w,h)*0.08);ox.clip();
+  }
+  ox.drawImage(src,x0,y0,bw,bh,0,0,w,h);
+  const sil=document.createElement('canvas');sil.width=w;sil.height=h;const sx=sil.getContext('2d');
+  sx.drawImage(obj,0,0);sx.globalCompositeOperation='source-in';sx.fillStyle='#fff';sx.fillRect(0,0,w,h);
+  for(let a=0;a<36;a++){const t=a/36*Math.PI*2;x.drawImage(sil,pad+Math.cos(t)*R,pad+Math.sin(t)*R)}
+  x.drawImage(sil,pad,pad);x.drawImage(obj,pad,pad);
+  // 取色
+  const d2=obj.getContext('2d').getImageData(0,0,w,h).data;let r=0,g=0,b=0,n=0;
+  for(let i=0;i<d2.length;i+=16)if(d2[i+3]>200){r+=d2[i];g+=d2[i+1];b+=d2[i+2];n++}
+  n=n||1;return {blob:await toBlob(o),color:cardColor(r/n,g/n,b/n)};
+}
+function cardColor(r,g,b){
+  r/=255;g/=255;b/=255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b);let h=0,l=(mx+mn)/2,s=0;
+  if(mx!==mn){const dd=mx-mn;s=l>.5?dd/(2-mx-mn):dd/(mx+mn);h=mx===r?(g-b)/dd+(g<b?6:0):mx===g?(b-r)/dd+2:(r-g)/dd+4;h*=60}
+  return `hsl(${Math.round(h)} ${Math.round(Math.min(s,.4)*100)}% 66%)`;
+}

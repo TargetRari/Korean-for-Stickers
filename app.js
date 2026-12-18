@@ -1,0 +1,399 @@
+import * as db from './db.js';
+import {romanize,DICT,suggest,hasHangul} from './ko.js';
+import {loadImg,fit,cutout,split,makeSticker,toBlob} from './sticker.js';
+
+const $app=document.getElementById('app'),$view=document.getElementById('view'),$nav=document.getElementById('nav'),$toast=document.getElementById('toast');
+const P_=(d)=>`<svg class="i" viewBox="0 0 24 24">${d}</svg>`;
+const IC={
+  cam:P_('<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z" fill="currentColor" stroke="none"/>'),
+  chat:P_('<path d="M4 12v0M8 8v8M12 4v16M16 8v8M20 12v0"/>'),
+  rev:P_('<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11.5V16c3 2.5 9 2.5 12 0v-4.5"/>'),
+  me:P_('<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 15-5 16 0"/>'),
+  back:P_('<path d="M15 5l-7 7 7 7"/>'),more:P_('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'),
+  x:P_('<path d="M6 6l12 12M18 6L6 18"/>'),ok:P_('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),undo:P_('<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'),
+  spk:P_('<path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>'),
+  stack:P_('<rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/>'),
+  img:P_('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/>'),
+  mic:P_('<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'),
+  pen:P_('<path d="M4 20l1-4L16 5l3 3L8 19z"/>'),crop:P_('<path d="M7 3v14h14M3 7h14v14"/>'),
+  shuf:P_('<path d="M3 6h4l10 12h4M3 18h4l3-4M14 10l3-4h4M18 3l3 3-3 3M18 15l3 3-3 3"/>'),
+  chev:P_('<path d="M9 5l7 7-7 7"/>'),plus:P_('<path d="M12 5v14M5 12h14"/>'),
+};
+const NAV=[['home','拍摄','cam'],['chat','对话','chat'],['review','复习','rev'],['me','个人','me']];
+const S={words:[],reviews:[],set:{nick:'学习者',rate:1,voice:'',theme:'auto',remindOn:false,remindTime:'20:00',revRemind:false},route:'home',arg:null,calOff:0};
+const urls=new Map();
+const wurl=w=>{if(!urls.has(w.id))urls.set(w.id,URL.createObjectURL(w.img));return urls.get(w.id)};
+const dkey=t=>{const d=new Date(t);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const md=t=>{const d=new Date(t);return `${d.getMonth()+1}月${d.getDate()}日`};
+
+function toast(m){$toast.textContent=m;$toast.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>$toast.classList.remove('show'),2200)}
+function applyTheme(){document.documentElement.dataset.theme=S.set.theme}
+async function load(){
+  S.words=await db.all('words');S.reviews=await db.all('reviews');
+  const s=await db.getKV('settings',null);if(s)Object.assign(S.set,s);applyTheme();
+}
+const saveSet=()=>db.setKV('settings',S.set);
+
+// ---------- 朗读 ----------
+function koVoices(){return(window.speechSynthesis?speechSynthesis.getVoices():[]).filter(v=>v.lang.toLowerCase().startsWith('ko'))}
+function speak(t){
+  if(!window.speechSynthesis)return toast('此浏览器不支持朗读');
+  speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='ko-KR';u.rate=S.set.rate;
+  const v=koVoices().find(v=>v.name===S.set.voice)||koVoices()[0];if(v)u.voice=v;speechSynthesis.speak(u);
+}
+if(window.speechSynthesis)speechSynthesis.onvoiceschanged=()=>{};
+
+// ---------- 路由 ----------
+function go(r,arg){stopCam();S.route=r;S.arg=arg;render()}
+function render(){
+  const full=['camera','cut','day','deck'].includes(S.route);
+  const tab={home:'home',day:'home',camera:'home',cut:'home',chat:'chat',review:'review',result:'review',deck:'review',me:'me',sub:'me'}[S.route];
+  $view.className=full?'full':'';$view.scrollTop=0;
+  $nav.classList.toggle('hide',full||S.route==='result');
+  $nav.innerHTML=NAV.map(([k,l,i])=>`<button data-act="tab" data-v="${k}" class="${tab===k?'on':''}">${IC[i]}<span>${l}</span></button>`).join('');
+  const f=VIEWS[S.route];$view.innerHTML=f?f():'';
+  (MOUNT[S.route]||(()=>{}))();
+}
+
+// ---------- 首页 ----------
+function greet(){const h=new Date().getHours();return(h<5?'夜深了':h<11?'上午好':h<13?'中午好':h<18?'下午好':'晚上好')+' :-)'}
+function eyes(){return '<div class="eyes"><i></i><i></i></div>'}
+function groups(){
+  const m=new Map();[...S.words].sort((a,b)=>b.created-a.created).forEach(w=>{const k=dkey(w.created);if(!m.has(k))m.set(k,[]);m.get(k).push(w)});return m;
+}
+function homeView(){
+  const g=groups();const now=new Date();const tk=dkey(now);
+  if(!g.has(tk))g.set(tk,[]);
+  const ents=[...g].sort((x,y)=>x[0]<y[0]?1:-1);
+  let list='';let lastM='';
+  for(const [k,ws] of ents){const mm=+k.split('-')[1];const mlab=['','一','二','三','四','五','六','七','八','九','十','十一','十二'][mm]+'月';
+    if(mlab!==lastM){list+=`<div class="month">${mlab}</div>`;lastM=mlab}
+    const dl=ws.length?md(ws[0].created).replace('日',''):md(now).replace('日','');
+    list+=`<button class="daycard" data-act="day" data-v="${k}"><b>${dl}</b>${ws.length?`<span class="n">${ws.length}个单词</span><div class="thumbs">${ws.slice(0,6).map(w=>`<img src="${wurl(w)}">`).join('')}</div>`:`<span class="n sub2">还没有拍摄任何单词呢~ 快看看身边有什么好玩的东西?</span>`}</button>`}
+  const tip=S.tipClosed||localStorage.getItem('kfs-tip')?'':`<div class="tip">点击整理贴纸<span class="tx" data-act="closetip">${IC.x.replace('class="i"','class="i" style="width:14px;height:14px"')}</span></div>`;
+  return `<div class="hd"><div style="width:44px"></div><div class="hello"><div class="d">${md(now).replace('日','')}</div><div class="g">${greet()}</div><p class="sub">用一个新单词,开启美好的一天</p></div><button class="stackbtn" data-act="organize">${IC.stack}</button>${tip}</div>
+  <div class="shutterwrap"><button class="shutter" data-act="camera" aria-label="拍摄"><span class="ring"></span><span class="core"></span></button></div>${list}`;
+}
+
+// ---------- 相机 ----------
+let stream=null,zoom=1,desk=false;
+function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
+function camView(){
+  return `<div class="cam"><video id="vid" playsinline muted autoplay></video><div class="vf"><i></i><i></i><i></i><i></i></div>
+  <div class="camhint">请将物体置于框内</div>
+  <button class="desk ${desk?'on':''}" data-act="desk">${desk?'桌面模式已开':'试试桌面模式,一次拍下多个物体'}</button>
+  <div class="zoom"><button class="zi ${desk?'on':''}" data-act="desk">${IC.desk||'⁂'}</button>${[1,2,4].map(z=>`<button class="${zoom===z?'on':''}" data-act="zoom" data-v="${z}">${z}${z===1?'x':''}</button>`).join('')}</div>
+  <div class="camctl"><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button><button class="shutter sm" data-act="snap" aria-label="拍照"><span class="ring"></span><span class="core"></span></button><button class="cbtn big" data-act="album">${IC.img}</button></div></div>
+  <input type="file" id="file" accept="image/*" multiple hidden>`;
+}
+async function camMount(){
+  document.getElementById('file').onchange=e=>{const f=[...e.target.files];if(f.length)process(f[0])};
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920}},audio:false});
+    const v=document.getElementById('vid');if(!v){stopCam();return}v.srcObject=stream;v.style.transform=`scale(${zoom})`;
+  }catch(e){
+    document.querySelector('.cam').insertAdjacentHTML('beforeend',`<div class="camerr"><div>无法使用相机<br><small>请允许相机权限,或从相册选择照片</small></div><button class="pill sm" data-act="album">从相册选择</button></div>`);
+  }
+}
+function snap(){
+  const v=document.getElementById('vid');if(!v||!v.videoWidth)return toast('相机还没准备好');
+  const w=v.videoWidth,h=v.videoHeight,cw=w/zoom,ch=h/zoom,c=document.createElement('canvas');c.width=cw;c.height=ch;
+  c.getContext('2d').drawImage(v,(w-cw)/2,(h-ch)/2,cw,ch,0,0,cw,ch);toBlob(c,'image/jpeg',.92).then(process);
+}
+
+// ---------- 抠图与确认 ----------
+let P=null;
+async function process(blob){
+  stopCam();P={step:'busy',whole:false,parts:[],idx:0,msg:'正在抠图…'};go('cut');
+  try{
+    const img=await loadImg(blob);P.photo=fit(img,1024);P.photoUrl=URL.createObjectURL(await toBlob(P.photo,'image/jpeg',.8));
+    const r=await cutout(P.photo,p=>{P.msg=`正在抠图… ${Math.round(p*100)}%`;const e=document.getElementById('bmsg');if(e)e.textContent=P.msg});
+    P.cut=r.canvas;P.method=r.method;P.parts=desk?split(r.canvas):[r.canvas];
+    if(r.method==='simple')toast('AI 抠图不可用,已用简易抠图');
+    P.step='A';render();
+  }catch(e){console.error(e);toast('这张图片无法处理');go('home')}
+}
+function cutView(){
+  if(!P)return '';
+  if(P.step==='busy')return `<div class="stage"><div class="busy"><div class="spin"></div><div id="bmsg">${P.msg}</div></div></div>`;
+  if(P.step==='A')return `<div class="stage"><div class="bgp" style="background-image:url(${P.photoUrl});top:80px;bottom:200px;background-size:contain;background-repeat:no-repeat;filter:brightness(.62) sepia(.55) saturate(.9)"></div>
+    <div class="top" style="justify-content:flex-end"><button class="cbtn" data-act="whole" title="识别整张图" style="${P.whole?'color:var(--acc)':''}">${IC.crop}</button></div><div class="tip tipA">点击识别整张图片</div>
+    <div id="slot" style="position:absolute;left:0;right:0;top:80px;bottom:200px"></div>
+    <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 60px)"><button class="cbtn big" data-act="retake">${IC.undo}</button><button class="cbtn acc" data-act="toB">${IC.ok.replace('width:24px','')}</button><button class="cbtn big" data-act="whole">${IC.crop}</button></div></div>`;
+  const w=P.cur;
+  return `<div class="stage"><div class="glow"></div><img class="stk" src="${w.url}">
+    <div class="lab" style="top:62%"><div class="ko">${esc(w.ko)||'?'}<span style="width:20px;height:20px;display:inline-block">${IC.spk}</span></div>${w.zh?`<div class="zh">${esc(w.zh)}</div>`:''}</div>
+    <div class="stctl" style="bottom:calc(env(safe-area-inset-bottom) + 130px)"><button class="cbtn big" data-act="backA">${IC.undo}</button><button class="cbtn acc" data-act="saveW">${IC.ok}</button><button class="cbtn big" data-act="tab" data-v="home">${IC.x}</button></div>
+    <button class="rename" data-act="rename">${IC.pen.replace('class="i"','class="i" style="width:16px;height:16px"')}和你知道的物品名称不一样?点击调整</button>${P.parts.length>1?`<div class="prog" style="position:absolute;top:calc(env(safe-area-inset-top) + 16px);left:50%;transform:translateX(-50%)">${P.idx+1} / ${P.parts.length}</div>`:''}</div>`;
+}
+function cutMount(){
+  if(P&&P.step==='A'){const slot=document.getElementById('slot');if(!slot)return;
+    const src=P.whole?P.photo:P.cut;const c=document.createElement('canvas');c.width=src.width;c.height=src.height;c.getContext('2d').drawImage(src,0,0);
+    c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 14px #fffa);'+(P.whole?'border-radius:18px':'');slot.appendChild(c)}
+  if(P&&P.step==='B'&&!P.cur.ko&&!P.cur.asked){P.cur.asked=true;setTimeout(()=>openName(),350)}
+}
+async function enterB(){
+  const src=P.whole?P.photo:P.parts[P.idx];const st=await makeSticker(src,{whole:P.whole});
+  const prev=P.cur;P.cur={blob:st.blob,color:st.color,url:URL.createObjectURL(st.blob),ko:'',zh:''};P.step='B';render();
+}
+function openName(){
+  const w=P.cur;
+  sheet(`<h2>调整名称</h2><input class="in" id="nk" placeholder="韩语,例如 안경" value="${esc(w.ko)}"><input class="in" id="nz" placeholder="中文,例如 眼镜" value="${esc(w.zh)}">
+  <div class="sug" id="sug"></div><button class="pill" style="width:100%" id="nok">确定</button>`,el=>{
+    const k=el.querySelector('#nk'),z=el.querySelector('#nz'),sg=el.querySelector('#sug');
+    const draw=()=>{const q=z.value||k.value;sg.innerHTML=suggest(q).map(d=>`<button data-k="${d[1]}" data-z="${d[0]}">${d[1]} · ${d[0]}</button>`).join('')};
+    draw();k.oninput=z.oninput=draw;
+    sg.onclick=e=>{const b=e.target.closest('button');if(!b)return;k.value=b.dataset.k;z.value=b.dataset.z};
+    el.querySelector('#nok').onclick=async()=>{
+      let kk=k.value.trim(),zz=z.value.trim();
+      if(!kk&&zz){const d=DICT.find(d=>d[0]===zz);if(d)kk=d[1];else if('Translator' in self){try{const t=await Translator.create({sourceLanguage:'zh',targetLanguage:'ko'});kk=(await t.translate(zz)).trim()}catch{}}}
+      if(kk&&!zz){const d=DICT.find(d=>d[1]===kk);if(d)zz=d[0]}
+      if(!kk)return toast('请输入或选择韩语');
+      w.ko=kk;w.zh=zz;closeSheet();render();
+    };
+  });
+}
+async function saveWord(){
+  const w=P.cur;if(!w.ko)return openName();
+  const d=DICT.find(d=>d[1]===w.ko||d[0]===w.zh);
+  const rec={ko:w.ko,zh:w.zh,rom:romanize(w.ko),img:w.blob,color:w.color,created:Date.now(),cat:d?d[2]:'其他',mastered:false};
+  rec.id=await db.put('words',rec);S.words.push(rec);toast('已保存 '+w.ko);
+  if(P.idx<P.parts.length-1&&!P.whole){P.idx++;await enterB()}else{P=null;go('day',dkey(Date.now()))}
+}
+
+// ---------- 日页面 ----------
+function dayView(){
+  const ws=S.words.filter(w=>dkey(w.created)===S.arg);const t=ws[0]?md(ws[0].created):(S.arg?md(new Date(S.arg+'T00:00:00')):'');
+  return `<div style="padding:calc(env(safe-area-inset-top) + 16px) 20px 0"><div class="top"><button class="cbtn" data-act="tab" data-v="home">${IC.back}</button><span class="ttl">${t} · ${ws.length}个单词</span><button class="cbtn" data-act="relayout">${IC.shuf}</button></div></div>
+  <div class="canvas" id="cv">${ws.length?'':`<div class="empty" style="padding-top:120px">${eyes()}还没有拍摄任何单词呢~<br>快看看身边有什么好玩的东西?</div>`}${ws.map((w,i)=>{
+    if(w.x==null){w.x=25+(i%2)*50+(Math.random()*8-4);w.y=14+Math.floor(i/2)*26+(Math.random()*6-3);db.put('words',w)}
+    return `<div class="dw" data-id="${w.id}" style="left:${w.x}%;top:${w.y}%;transform:translate(-50%,-50%) rotate(${(w.id%7)-3}deg)"><img src="${wurl(w)}"><span class="t">${esc(w.ko)}</span></div>`}).join('')}</div>`;
+}
+function dayMount(){
+  const cv=document.getElementById('cv');if(!cv)return;let cur=null,sx,sy,ox,oy,moved;
+  cv.onpointerdown=e=>{const el=e.target.closest('.dw');if(!el)return;cur=el;cv.setPointerCapture(e.pointerId);sx=e.clientX;sy=e.clientY;
+    const w=S.words.find(w=>w.id==el.dataset.id);ox=w.x;oy=w.y;moved=false;el.style.zIndex=5};
+  cv.onpointermove=e=>{if(!cur)return;const dx=e.clientX-sx,dy=e.clientY-sy;if(Math.abs(dx)+Math.abs(dy)>5)moved=true;if(!moved)return;
+    const r=cv.getBoundingClientRect();cur.style.left=(ox+dx/r.width*100)+'%';cur.style.top=(oy+dy/r.height*100)+'%'};
+  cv.onpointerup=async e=>{if(!cur)return;const el=cur;cur=null;const w=S.words.find(w=>w.id==el.dataset.id);
+    if(moved){w.x=parseFloat(el.style.left);w.y=parseFloat(el.style.top);await db.put('words',w)}else openDetail(w)};
+}
+function openDetail(w){
+  sheet(`<div class="dtl"><img src="${wurl(w)}"><div style="font-size:34px;font-weight:900;margin-top:8px">${esc(w.ko)}</div><div style="color:var(--mut)">/${esc(w.rom)}/</div><div style="font-size:20px;margin-top:4px">${esc(w.zh)}</div>
+  <div class="acts"><button class="cbtn big" id="ds">${IC.spk}</button><button class="cbtn big" id="dr">${IC.pen}</button><button class="cbtn big" id="dd" style="color:#ff6b6b">${IC.x}</button></div></div>`,el=>{
+    el.querySelector('#ds').onclick=()=>speak(w.ko);
+    el.querySelector('#dr').onclick=()=>{closeSheet();renameWord(w)};
+    el.querySelector('#dd').onclick=()=>{closeSheet();confirmDlg('删除这个单词?','删除后无法恢复。','删除','取消',async()=>{await db.del('words',w.id);S.words=S.words.filter(x=>x.id!==w.id);if(S.route==='day'&&!S.words.some(x=>dkey(x.created)===S.arg))go('home');else render()})};
+  });
+}
+function renameWord(w){
+  sheet(`<h2>改名</h2><input class="in" id="nk" value="${esc(w.ko)}"><input class="in" id="nz" value="${esc(w.zh)}"><button class="pill" style="width:100%" id="nok">保存</button>`,el=>{
+    el.querySelector('#nok').onclick=async()=>{const k=el.querySelector('#nk').value.trim();if(!k)return toast('韩语不能为空');w.ko=k;w.zh=el.querySelector('#nz').value.trim();w.rom=romanize(k);await db.put('words',w);closeSheet();render()}});
+}
+
+// ---------- 对话 ----------
+function chatView(){
+  const m=new Map();S.words.forEach(w=>{if(!m.has(w.cat))m.set(w.cat,[]);m.get(w.cat).push(w)});
+  const cats=[...m].map(([c,ws])=>{const w=ws[ws.length-1];return `<button class="cat" style="background:${w.color}" data-act="soon" data-v="聊聊「${esc(c)}」需要接入大模型(第二阶段)"><div><b>${esc(c)}</b><small>${ws.length}个单词</small></div><img src="${wurl(w)}"></button>`}).join('');
+  return `<div class="center"><div class="d sub">${md(Date.now())}</div><div class="sub" style="margin-top:2px">${greet()}</div><h1 class="h1" style="margin:6px 0 10px">聊聊你的一天</h1>
+  <div class="mascot">${mascot()}</div><div class="bubble">今天看到了什么有趣的东西?</div><br>
+  <button class="pill" data-act="soon" data-v="语音对话属于第二阶段,需要你提供 API Key">开聊 ✦</button><div class="sub" style="margin:14px 0">或者</div>
+  <button class="pill sm" style="background:var(--card);color:var(--fg)" data-act="soon" data-v="场景练习属于第二阶段">场景练习</button></div>
+  <h3 class="sec">聊聊:</h3>${cats?`<div class="cats">${cats}</div>`:'<div class="empty">拍几个单词后,这里会出现分类卡片</div>'}`;
+}
+function mascot(){return `<svg width="130" height="110" viewBox="0 0 130 110"><ellipse cx="65" cy="62" rx="48" ry="40" fill="#ff9f3a"/><ellipse cx="65" cy="62" rx="48" ry="40" fill="none" stroke="#fff" stroke-width="5"/><circle cx="48" cy="55" r="8" fill="#fff"/><circle cx="82" cy="55" r="8" fill="#fff"/><circle cx="50" cy="57" r="4" fill="#161616"/><circle cx="84" cy="57" r="4" fill="#161616"/><path d="M54 74q11 10 22 0" stroke="#161616" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M40 28l-6-14 14 8M90 28l6-14-14 8" fill="#ff9f3a" stroke="#fff" stroke-width="4" stroke-linejoin="round"/></svg>`}
+
+// ---------- 复习 ----------
+function streak(){
+  const ks=new Set(S.reviews.map(r=>dkey(r.time)));let d=new Date();if(!ks.has(dkey(d)))d.setDate(d.getDate()-1);let n=0;
+  while(ks.has(dkey(d))){n++;d.setDate(d.getDate()-1)}return n;
+}
+function calendar(){
+  const base=new Date();base.setDate(1);base.setMonth(base.getMonth()+S.calOff);const y=base.getFullYear(),m=base.getMonth();
+  const first=new Date(y,m,1).getDay(),days=new Date(y,m+1,0).getDate();const rv=new Set(S.reviews.map(r=>dkey(r.time)));const today=dkey(Date.now());
+  let cells='';for(let i=0;i<first;i++)cells+='<span></span>';
+  for(let d=1;d<=days;d++){const k=`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;cells+=`<div class="dd ${rv.has(k)?'rv':''} ${k===today?'td':''}">${d}</div>`}
+  return `<div class="cal"><div class="hdr"><button class="cbtn" style="width:34px;height:34px" data-act="cal" data-v="-1">${IC.back}</button><span>${y}年${m+1}月</span><button class="cbtn" style="width:34px;height:34px" data-act="cal" data-v="1">${IC.chev}</button></div><div class="grid">${'日一二三四五六'.split('').map(c=>`<div class="w">${c}</div>`).join('')}${cells}</div></div>`;
+}
+function reviewView(){
+  const st=streak();
+  if(!S.reviews.length)return `<h1 class="h1">复习</h1><div class="streak" style="margin-top:30px">${badge()}<div style="font-size:20px;font-weight:700;margin-top:26px">还没有复习呢</div><p class="sub">先完成一组,连续复习就会从今天开始。</p>
+    <button class="pill" style="margin-top:20px" data-act="start" data-v="new">开始复习</button><button class="ghost" data-act="start" data-v="rand">${IC.shuf.replace('class="i"','class="i" style="width:16px;height:16px"')} 随机练习</button></div>${calendar()}`;
+  const learned=new Set(S.reviews.map(r=>r.wordId)).size,rs=S.reviews.filter(r=>dkey(r.time)===dkey(Date.now())),acc=rs.length?Math.round(rs.filter(r=>r.ok).length/rs.length*100):0;
+  const mast=S.words.filter(w=>w.mastered).length,todo=S.words.length-mast;
+  return `<div class="center"><canvas class="confetti" id="cf"></canvas><div class="big" style="margin-top:20px">${st}</div><div style="font-size:20px;font-weight:700">连续天数</div>
+  <div class="chips" style="margin-top:20px">你学习了 <span class="chip" style="background:#b9d4ff">${learned} 个单词</span></div>
+  <div class="chips">正确率 <span class="chip" style="background:#f6e27a">${acc}%</span></div>
+  <div class="chips"><span class="chip" style="background:#bff0c8">${mast} 个已掌握</span>&amp;<span class="chip" style="background:#f9c9d6">${todo} 个待复习</span></div>
+  <div style="margin-top:18px"><button class="pill" data-act="start" data-v="new">再次复习</button></div><button class="ghost" data-act="start" data-v="rand">${IC.shuf.replace('class="i"','class="i" style="width:16px;height:16px"')} 随机练习</button></div>${calendar()}`;
+}
+function badge(){return `<div class="badge">STREAK</div>`}
+function reviewMount(){if(S.reviews.length&&!S.noConf){confetti();S.noConf=1}}
+function confetti(){
+  const c=document.getElementById('cf');if(!c)return;const r=c.getBoundingClientRect();c.width=r.width;c.height=r.height;const x=c.getContext('2d');
+  const cols=['#f9b6c8','#f6e27a','#a8e0c0','#b9d4ff','#fdb07a','#c6b6ee'];const ps=Array.from({length:80},()=>({x:Math.random()*c.width,y:-Math.random()*c.height*.9,vx:Math.random()*2-1,vy:1.6+Math.random()*1.6,r:Math.random()*6,c:cols[Math.random()*6|0],w:4+Math.random()*6}));
+  let f=0;(function t(){x.clearRect(0,0,c.width,c.height);ps.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.r+=.1;x.save();x.translate(p.x,p.y);x.rotate(p.r);x.fillStyle=p.c;x.beginPath();x.ellipse(0,0,p.w,3.5,0,0,7);x.fill();x.restore()});if(++f<360&&document.getElementById('cf'))requestAnimationFrame(t);else x.clearRect(0,0,c.width,c.height)})();
+}
+function startSheet(mode){
+  if(!S.words.length)return toast('先去拍几个单词吧');
+  sheet(`<h2>${mode==='rand'?'随机练习':'开始复习'} · 选择数量</h2><div class="list">${[5,10,15,20,30].map(n=>`<button class="row" data-n="${n}"><span>${n} 个单词</span></button>`).join('')}</div>`,el=>{
+    el.onclick=e=>{const b=e.target.closest('[data-n]');if(!b)return;closeSheet();startDeck(mode,+b.dataset.n)}});
+}
+let D=null;
+function shuffle(a){a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a}
+function startDeck(mode,n){
+  let pool=mode==='rand'?shuffle(S.words):[...shuffle(S.words.filter(w=>!w.mastered)),...shuffle(S.words.filter(w=>w.mastered))];
+  D={cards:pool.slice(0,n),i:0,res:[],listening:false};go('deck');
+}
+function deckView(){
+  const cs=D.cards;const w=cs[D.i];
+  const card=(w,cls)=>`<div class="fc ${cls}" data-id="${w.id}"><div class="face front" style="background-color:${w.color}"><img src="${wurl(w)}"><div class="k">${esc(w.ko)}</div><div class="r">/${esc(w.rom)}/ <button data-act="spk" data-v="${esc(w.ko)}" style="width:22px;height:22px">${IC.spk}</button></div></div>
+    <div class="face back"><div style="text-align:center"><div class="k">${esc(w.ko)}</div><div class="r" style="justify-content:center;color:#bbb">/${esc(w.rom)}/ <button data-act="spk" data-v="${esc(w.ko)}" style="width:22px;height:22px">${IC.spk}</button></div></div><div class="line"></div><div class="z">${esc(w.zh)||'(未填写中文)'}</div></div></div>`;
+  return `<div class="deck"><div class="top"><button class="cbtn" data-act="tab" data-v="review">${IC.back}</button><div class="prog">${D.i+1} / ${cs.length}</div><button class="cbtn" data-act="deckmenu">${IC.more}</button></div>
+  <div class="stackarea" id="sa">${cs[D.i+2]?card(cs[D.i+2],'under2'):''}${cs[D.i+1]?card(cs[D.i+1],'under'):''}${card(w,'ctop')}</div>
+  <div style="position:absolute;left:0;right:0;bottom:150px;text-align:center;font-size:12px;color:var(--mut)">← 再看看 · 轻点翻面 · 记住 →</div>
+  <div class="mic"><span id="mh">点击以启用语音模式</span><button class="micbtn" id="mb" data-act="voice">${IC.mic}</button></div></div>`;
+}
+function deckMount(){
+  const sa=document.getElementById('sa'),el=sa&&sa.querySelector('.ctop');if(!el)return;let sx,sy,dx=0,moved=false,down=false;
+  el.onpointerdown=e=>{if(e.target.closest('[data-act]'))return;down=true;moved=false;sx=e.clientX;sy=e.clientY;el.classList.add('drag');el.setPointerCapture(e.pointerId)};
+  el.onpointermove=e=>{if(!down)return;dx=e.clientX-sx;const dy=e.clientY-sy;if(Math.abs(dx)+Math.abs(dy)>6)moved=true;el.style.transform=`translate(${dx}px,${dy*.4}px) rotate(${dx/18}deg)`};
+  el.onpointerup=e=>{if(!down)return;down=false;el.classList.remove('drag');
+    if(!moved){el.classList.toggle('flip');return}
+    if(Math.abs(dx)>90)swipe(dx>0);else el.style.transform=''};
+}
+function swipe(ok){
+  const el=document.querySelector('#sa .ctop');if(!el)return;const dir=ok?1:-1;
+  el.style.transform=`translate(${dir*600}px,-40px) rotate(${dir*25}deg)`;el.style.opacity='0';
+  const w=D.cards[D.i];D.res.push({w,ok});w.mastered=ok;db.put('words',w);
+  db.put('reviews',{wordId:w.id,time:Date.now(),ok});S.reviews.push({wordId:w.id,time:Date.now(),ok});S.noConf=0;
+  setTimeout(()=>{D.i++;if(D.i>=D.cards.length)go('result');else render()},230);
+}
+function voice(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;const h=document.getElementById('mh'),b=document.getElementById('mb');
+  if(!SR)return toast('此浏览器不支持语音识别');
+  if(D.rec){D.rec.abort();D.rec=null;h.textContent='点击以启用语音模式';b.classList.remove('on');return}
+  const r=new SR();r.lang='ko-KR';D.rec=r;h.textContent='正在连接,点击可取消';b.classList.add('on');
+  r.onaudiostart=()=>h.textContent='正在识别,自然读完单词即可';
+  r.onresult=e=>{const t=e.results[0][0].transcript;const norm=s=>s.replace(/[\s.,!?~]/g,'');D.rec=null;
+    if(norm(t)===norm(D.cards[D.i].ko)){toast('发音正确 ✓');swipe(true)}else{h.textContent=`听到:${t},再试一次`;b.classList.remove('on')}};
+  r.onerror=e=>{D.rec=null;b.classList.remove('on');h.textContent=e.error==='not-allowed'?'麦克风权限被拒绝':'没听清,点击重试'};
+  r.onend=()=>{if(D.rec){D.rec=null;b.classList.remove('on')}};
+  try{r.start()}catch{}
+}
+function resultView(){
+  const ok=D.res.filter(r=>r.ok),no=D.res.filter(r=>!r.ok);const pc=D.res.length?Math.round(ok.length/D.res.length*100):0;
+  const txt=`Congratulations · ${md(Date.now())} · Congratulations · ${md(Date.now())} · `;
+  const li=l=>l.map(r=>`<div class="wi"><img src="${wurl(r.w)}"><div><b>${esc(r.w.ko)}</b><small>${esc(r.w.zh)}</small></div></div>`).join('');
+  return `<div class="center" style="padding-top:20px"><div class="ringtxt"><svg viewBox="0 0 240 240"><defs><path id="rp" d="M120 120m-100 0a100 100 0 1 1 200 0a100 100 0 1 1-200 0"/></defs><text font-size="15" font-weight="800" fill="#9a9a9a" letter-spacing="2"><textPath href="#rp" textLength="620">${txt}</textPath></text></svg><div class="pc">${pc}%</div></div>
+  <h2 style="margin:18px 0 4px">${pc===100?'太棒了!这些单词全部记住啦':pc>=50?'不错!继续加油':'没关系,多看几遍就会了'}</h2></div>
+  ${ok.length?`<h3 class="sec">学会了!</h3><div class="wlist">${li(ok)}</div>`:''}${no.length?`<h3 class="sec">再看看</h3><div class="wlist">${li(no)}</div>`:''}
+  <div class="center" style="margin-top:24px"><button class="pill" data-act="tab" data-v="review">完成</button></div>`;
+}
+function resultMount(){document.getElementById('view').insertAdjacentHTML('afterbegin','<canvas class="confetti" id="cf" style="position:fixed"></canvas>');confetti()}
+
+// ---------- 个人 ----------
+const rowSw=(k,l,on)=>`<div class="row"><span>${l}</span><button class="sw ${on?'on':''}" data-act="sw" data-v="${k}"></button></div>`;
+function meView(){
+  const sz=S.cacheSize||'—';
+  return `<div class="center"><div class="avatar">${esc(S.set.nick.slice(0,1))}</div><input class="nick" id="nick" value="${esc(S.set.nick)}" maxlength="12"><span class="lang">韩语 🇰🇷</span></div>
+  <h3 class="sec">学习设置</h3><div class="list">
+  <button class="row" data-act="time"><span>学习提醒</span><span class="v">${S.set.remindOn?S.set.remindTime:'未开启'} ${IC.chev.replace('class="i"','class="i" style="width:16px;height:16px"')}</span></button>
+  ${rowSw('rev','复习提醒',S.set.revRemind)}
+  <button class="row" data-act="voices"><span>发音声音</span><span class="v">${esc(S.set.voice||'系统默认')} · ${S.set.rate.toFixed(1)}x ${IC.chev.replace('class="i"','class="i" style="width:16px;height:16px"')}</span></button>
+  <div class="row" style="opacity:.5"><span>桌面小组件</span><span class="v">后续</span></div></div>
+  <h3 class="sec">应用与账户</h3><div class="list">
+  <button class="row" data-act="theme"><span>外观</span><span class="v">${{auto:'跟随系统',light:'浅色',dark:'深色'}[S.set.theme]}</span></button>
+  <div class="row"><span>界面语言</span><span class="v">简体中文</span></div>
+  <button class="row" data-act="clear"><span>清理缓存</span><span class="v">${sz}</span></button>
+  <button class="row" data-act="soon" data-v="账号与同步属于第二阶段"><span>登录或注册</span><span class="v">第二阶段</span></button></div>
+  <h3 class="sec">帮助与关于</h3><div class="list">${[['faq','常见问题 FAQs'],['contact','联系与支持'],['idea','功能建议'],['about','关于'],['privacy','隐私政策'],['terms','使用条款']].map(([k,l])=>`<button class="row" data-act="doc" data-v="${k}"><span>${l}</span>${IC.chev.replace('class="i"','class="i" style="width:16px;height:16px;color:var(--mut)"')}</button>`).join('')}</div>`;
+}
+function meMount(){
+  const n=document.getElementById('nick');if(n)n.onchange=()=>{S.set.nick=n.value.trim()||'学习者';saveSet();render()};
+  cacheSize().then(s=>{if(S.cacheSize!==s){S.cacheSize=s;if(S.route==='me'){const e=[...document.querySelectorAll('[data-act=clear] .v')][0];if(e)e.textContent=s}}});
+}
+async function cacheSize(){
+  try{let t=0;for(const k of await caches.keys()){const c=await caches.open(k);for(const r of await c.keys()){const rs=await c.match(r);if(rs&&rs.type!=='opaque'){t+=(await rs.clone().blob()).size}}}
+    return t>1e6?(t/1e6).toFixed(1)+' MB':Math.round(t/1e3)+' KB'}catch{return '0 KB'}
+}
+const DOCS={
+  faq:['常见问题',[['识别错了怎么办?','在贴纸确认页点“和你知道的物品名称不一样”,或在日页面点贴纸后改名。'],['数据存在哪里?','只存在这台设备的浏览器里(IndexedDB),不会上传。清理浏览器数据会丢失单词,请留意。'],['抠图很慢?','首次使用会下载 AI 模型,之后会缓存。离线或下载失败时会自动改用简易抠图。'],['没有声音?','朗读使用系统的韩语语音。请在系统里安装韩语语音包。']]],
+  contact:['联系与支持','这是自用应用,没有客服渠道。'],idea:['功能建议','把想法记在 SPEC.md 的“阶段”部分即可。'],
+  about:['关于','韩语贴纸 v0.1(第一阶段:纯本地)。\n拍下身边的物品,抠成贴纸,学会它的韩语名字。'],
+  privacy:['隐私政策','所有照片、单词和设置都只保存在你的设备上。AI 抠图模型从公共 CDN 下载,不会上传你的照片。'],terms:['使用条款','仅供个人学习使用,不提供任何担保。']};
+function docSheet(k){
+  const d=DOCS[k];
+  if(k==='faq')sheet(`<h2>${d[0]}</h2>${d[1].map(([q,a])=>`<div class="faq"><b>${q}</b><p>${a}</p></div>`).join('')}`);
+  else sheet(`<h2>${d[0]}</h2><div class="doc"><p>${esc(d[1]).replace(/\n/g,'<br>')}</p></div>`);
+}
+function voiceSheet(){
+  const vs=koVoices();const cols=['#f9b6c8','#b9d4ff','#a8e0c0','#f6e27a','#d6b8f5'];
+  const list=[{name:'',label:'系统默认'},...vs.map(v=>({name:v.name,label:v.name}))];
+  sheet(`<h2>发音声音</h2>${list.map((v,i)=>`<button class="vrow ${S.set.voice===v.name?'on':''}" data-v="${esc(v.name)}"><span class="c" style="background:${cols[i%5]}"></span><b>${esc(v.label)}</b><span class="rd"></span></button>`).join('')}
+  ${vs.length?'':'<p class="sub center">此设备没有韩语语音,将使用系统默认</p>'}<div style="margin-top:14px">语速 <b id="rv">${S.set.rate.toFixed(1)}x</b></div><input type="range" id="rate" min="0.5" max="1.5" step="0.1" value="${S.set.rate}">`,el=>{
+    el.querySelectorAll('.vrow').forEach(b=>b.onclick=()=>{S.set.voice=b.dataset.v;saveSet();speak('안녕하세요');el.querySelectorAll('.vrow').forEach(x=>x.classList.toggle('on',x===b))});
+    el.querySelector('#rate').oninput=e=>{S.set.rate=+e.target.value;el.querySelector('#rv').textContent=S.set.rate.toFixed(1)+'x'};
+    el.querySelector('#rate').onchange=()=>{saveSet();speak('안녕하세요')};
+  });
+  const m=document.querySelector('.mask');m.addEventListener('close',()=>render());
+}
+function timeSheet(){
+  const [h0,m0]=S.set.remindTime.split(':').map(Number);const col=(n,v)=>`<div class="wheel">${Array.from({length:n},(_,i)=>`<div data-v="${i}">${String(i).padStart(2,'0')}</div>`).join('')}</div>`;
+  sheet(`<h2>学习提醒</h2><div class="wheels">${col(24)}${col(60)}</div><p class="sub center" style="margin:14px 0">提醒只在应用打开或已添加到主屏幕并运行时触发。</p><div class="acts"><button class="pill sm" id="toff" style="background:var(--card2);color:var(--fg)">关闭提醒</button><button class="pill sm" id="tok">确定</button></div>`,el=>{
+    const w=el.querySelectorAll('.wheel');w[0].scrollTop=h0*44;w[1].scrollTop=m0*44;
+    el.querySelector('#tok').onclick=async()=>{const h=Math.round(w[0].scrollTop/44),m=Math.round(w[1].scrollTop/44);S.set.remindTime=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;S.set.remindOn=true;
+      if('Notification' in window&&Notification.permission==='default')await Notification.requestPermission();saveSet();closeSheet();render();};
+    el.querySelector('#toff').onclick=()=>{S.set.remindOn=false;saveSet();closeSheet();render()};
+  });
+}
+setInterval(async()=>{
+  if(!S.set.remindOn||!('Notification' in window)||Notification.permission!=='granted')return;
+  const n=new Date(),hm=`${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}`;
+  if(hm===S.set.remindTime&&S.lastRemind!==dkey(n)){S.lastRemind=dkey(n);const r=await navigator.serviceWorker?.ready;(r?r.showNotification('该学韩语啦','拍一个新单词,或复习一下吧'):new Notification('该学韩语啦'))}
+},30000);
+
+// ---------- 通用弹层 ----------
+function sheet(html,mount,dlg){
+  closeSheet();const m=document.createElement('div');m.className='mask'+(dlg?' dlg':'');m.innerHTML=`<div class="sheet">${html}</div>`;
+  m.onclick=e=>{if(e.target===m){closeSheet();m.dispatchEvent(new Event('close'))}};$app.appendChild(m);mount&&mount(m.querySelector('.sheet'));return m;
+}
+function closeSheet(){document.querySelectorAll('.mask').forEach(m=>m.remove())}
+function confirmDlg(t,body,okL,noL,fn){
+  sheet(`<h2>${t}</h2><p class="sub center" style="margin-bottom:18px">${body}</p><div class="acts"><button class="pill sm" style="background:var(--card2);color:var(--fg)" id="n">${noL}</button><button class="pill sm" id="y">${okL}</button></div>`,el=>{
+    el.querySelector('#n').onclick=closeSheet;el.querySelector('#y').onclick=()=>{closeSheet();fn()}},true);
+}
+function organize(){
+  if(!S.words.length)return toast('还没有贴纸');
+  const ws=[...S.words].sort((a,b)=>b.created-a.created);
+  sheet(`<h2>整理贴纸 · ${ws.length}</h2><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">${ws.map(w=>`<button data-id="${w.id}" style="background:${w.color};border-radius:18px;padding:8px;color:#111"><img src="${wurl(w)}" style="width:100%;height:80px;object-fit:contain"><div style="font-weight:800;font-size:13px">${esc(w.ko)}</div></button>`).join('')}</div>`,el=>{
+    el.onclick=e=>{const b=e.target.closest('[data-id]');if(b){const w=S.words.find(w=>w.id==b.dataset.id);openDetail(w)}}});
+}
+
+// ---------- 动作分发 ----------
+const A={
+  tab:v=>go(v),camera:()=>go('camera'),album:()=>document.getElementById('file')?.click(),
+  desk:()=>{desk=!desk;const e=document.querySelector('.desk');e.classList.toggle('on',desk);e.textContent=desk?'桌面模式已开':'试试桌面模式,一次拍下多个物体';document.querySelector('.zi').classList.toggle('on',desk)},
+  zoom:v=>{zoom=+v;document.querySelectorAll('.zoom button').forEach(b=>b.classList.toggle('on',b.dataset.v==v));const e=document.getElementById('vid');if(e)e.style.transform=`scale(${zoom})`},
+  snap,day:v=>go('day',v),closetip:()=>{S.tipClosed=1;localStorage.setItem('kfs-tip','1');render()},organize,
+  retake:()=>go('camera'),whole:()=>{P.whole=!P.whole;render()},toB:()=>enterB(),backA:()=>{P.step='A';render()},saveW:saveWord,rename:openName,
+  relayout:()=>{S.words.filter(w=>dkey(w.created)===S.arg).forEach(w=>{w.x=null});render()},
+  soon:v=>toast(v),cal:v=>{S.calOff+=+v;render()},start:v=>startSheet(v),spk:v=>speak(v),voice,
+  deckmenu:()=>sheet(`<div class="list"><button class="row" data-m="1"><span>重新洗牌</span></button><button class="row" data-m="2"><span>退出复习</span></button></div>`,el=>{
+    el.onclick=e=>{const b=e.target.closest('[data-m]');if(!b)return;closeSheet();if(b.dataset.m==='2')go('review');else{D.cards=shuffle(D.cards);D.i=0;D.res=[];render()}}}),
+  sw:v=>{if(v==='rev'){S.set.revRemind=!S.set.revRemind;if(S.set.revRemind&&'Notification' in window&&Notification.permission==='default')Notification.requestPermission()}saveSet();render()},
+  time:timeSheet,voices:voiceSheet,
+  theme:()=>sheet(`<h2>外观</h2><div class="list">${[['auto','跟随系统'],['light','浅色'],['dark','深色']].map(([k,l])=>`<button class="row" data-t="${k}"><span>${l}</span><span style="color:var(--acc)">${S.set.theme===k?'✓':''}</span></button>`).join('')}</div>`,el=>{
+    el.onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;S.set.theme=b.dataset.t;saveSet();applyTheme();closeSheet();render()}}),
+  clear:()=>confirmDlg('清理缓存?',`将清除离线缓存(约 ${S.cacheSize||'0 KB'}),包括 AI 模型。你的单词和贴纸不会被删除。`,'清理','以后再说',async()=>{for(const k of await caches.keys())await caches.delete(k);S.cacheSize='0 KB';toast('已清理');render()}),
+  doc:docSheet,
+};
+$app.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;e.stopPropagation();const f=A[b.dataset.act];f&&f(b.dataset.v)});
+
+const VIEWS={home:homeView,camera:camView,cut:cutView,day:dayView,chat:chatView,review:reviewView,deck:()=>D?deckView():'',result:resultView,me:meView};
+const MOUNT={camera:camMount,cut:cutMount,day:dayMount,deck:deckMount,result:resultMount,review:reviewMount,me:meMount};
+
+window.__app={S,go,process,db};
+await load();render();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
