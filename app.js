@@ -304,6 +304,7 @@ function openName(){
 }
 async function saveWord(){
   const w=P.cur;if(!w.ko)return openName();
+  speak(w.ko); // 保存时自动读一次;必须在 await 之前同步调用,手机才允许播放
   const d=DICT.find(d=>d[1]===w.ko||d[0]===w.zh);
   const rec={ko:w.ko,zh:w.zh,rom:w.rom||romanize(w.ko),exk:w.exk||'',exz:w.exz||'',img:w.blob,color:w.color,created:Date.now(),cat:d?d[2]:'其他',mastered:false};
   rec.id=await db.put('words',rec);S.words.push(rec);toast('已保存 '+w.ko);
