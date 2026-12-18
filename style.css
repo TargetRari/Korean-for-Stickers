@@ -66,11 +66,6 @@ h3.sec{font-size:12px;color:var(--mut);font-weight:600;margin:24px 4px 8px}
 .vf i:nth-child(3){left:0;bottom:0;border-right:0;border-top:0;border-radius:0 0 0 14px}
 .vf i:nth-child(4){right:0;bottom:0;border-left:0;border-top:0;border-radius:0 0 14px 0}
 .camhint{position:absolute;left:0;right:0;bottom:calc(30% + 16px);text-align:center;font-size:13px;text-shadow:0 1px 6px #000}
-.zoom{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 170px);display:flex;gap:6px;background:#0008;border-radius:22px;padding:5px}
-.zoom button{min-width:38px;height:34px;border-radius:17px;font-size:13px;font-weight:700;padding:0 10px}
-.zoom button.on{background:#fff;color:#000}
-.desk{position:absolute;top:calc(env(safe-area-inset-top) + 16px);left:50%;transform:translateX(-50%);background:#0008;border-radius:20px;height:38px;padding:0 16px;font-size:13px;display:flex;align-items:center;gap:6px}
-.desk.on{background:var(--acc);color:#000}
 .camctl{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 36px);display:flex;justify-content:space-around;align-items:center}
 .camctl .shot{width:84px;height:84px;border-radius:50%;background:#fff;border:6px solid #000;box-shadow:0 0 0 4px #fff}
 .camctl .shot:active{transform:scale(.92)}
@@ -184,8 +179,6 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .tip .tx{display:flex;cursor:pointer}.tipA{position:absolute;right:20px;top:calc(env(safe-area-inset-top) + 66px);z-index:3}
 .daycard .sub2{display:block;margin:6px 0 40px}
 .vf i{width:34px;height:34px;border-width:2px}
-.zoom{background:none;gap:14px;align-items:center}.zoom button{color:#ddd;font-weight:500}.zoom button.on{background:#000a;color:var(--acc);min-width:38px}.zoom .zi.on{color:var(--acc)}
-.zoom .zi{min-width:34px;display:flex;align-items:center;justify-content:center}
 .camctl .shutter.sm{background:#fff}
 .camctl .cbtn{background:#fff3}
 .cbtn.acc{background:#2a2a2a;border-color:transparent;color:var(--acc)}
@@ -193,28 +186,21 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .stage .tip{background:#3a3a3acc}
 .hd .tip{right:0;top:52px}
 .shutter::before{background:repeating-conic-gradient(var(--mut) 0 1.2deg,transparent 1.2deg 5deg);opacity:.32}
-.desk{top:auto;bottom:calc(env(safe-area-inset-bottom) + 218px);white-space:nowrap;background:#3a3a3acc;border-radius:14px;height:40px;font-size:12px}
 .spin.sm{width:16px;height:16px;border-width:2px;display:inline-block;margin-right:8px;vertical-align:-3px}
 .lab .exm{background:#fff;color:#333;border-radius:12px;padding:6px 10px;font-size:12px;text-align:center;margin-top:4px;max-width:260px}
 button[disabled]{opacity:.5;pointer-events:none}
 
 @property --a{syntax:'<angle>';inherits:false;initial-value:0deg}
-.stage canvas.outl{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:contain;pointer-events:none;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 0 10px #fff);
  -webkit-mask-image:conic-gradient(from 0deg at 50% 50%,#000 var(--a),transparent calc(var(--a) + .5deg));mask-image:conic-gradient(from 0deg at 50% 50%,#000 var(--a),transparent calc(var(--a) + .5deg));animation:draw 2.4s ease-in-out forwards}
 @keyframes draw{from{--a:0deg}to{--a:361deg}}
 
-.note{position:absolute;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 124px);z-index:3;display:flex;gap:10px;align-items:center;justify-content:space-between;background:#2b2b2bdd;color:#fff;border-radius:16px;padding:10px 12px;font-size:13px;line-height:1.35}
-.note button{flex:none;background:#fff;color:#161616;border:0;border-radius:14px;padding:6px 14px;font-weight:800;font-size:13px}
 
-.btools{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 142px);height:44px;display:flex;gap:8px;align-items:center;justify-content:center;z-index:3}
-.btools button{background:#2b2b2b;color:#fff;border:0;border-radius:18px;padding:9px 16px;font-size:14px;font-weight:700}
-.btools button.on{background:var(--acc);color:#1b1b1b}
-.btools button:disabled{opacity:.4}
-.btools input[type=range]{flex:1;min-width:60px;accent-color:var(--acc)}
-.bring{position:absolute;border:2px solid #fff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 0 1px #0008}
 
 .alts{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 92px);display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .alts button{background:#fff2;color:#fff;border:1px solid #fff4;border-radius:16px;padding:6px 12px;font-size:13px}
 
-.zwrap{position:absolute;inset:0;transform-origin:0 0;will-change:transform}
-#slot{touch-action:none}
+
+/* 照片卡片:白边、圆角、淡阴影;旧的透明 PNG 贴纸不带 .ph,保持原样 */
+img.ph{border:3px solid #fff;border-radius:14px;box-shadow:0 6px 16px #0005;background:#fff;filter:none!important;object-fit:cover}
+.stage .stk.ph{max-width:78%;max-height:44%}
+.wi img.ph,.thumbs img.ph{border-width:2px;border-radius:8px;box-shadow:none}
